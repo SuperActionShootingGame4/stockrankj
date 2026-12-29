@@ -1,0 +1,5 @@
+# Paths are examples. Merge into an appropriate trusted project configuration.
+[mcp_servers.stockrank]
+command = "/usr/bin/stockrank-mcp"
+args = ["--client", "codex", "--demo-dir", "/home/USER/.local/share/stockrank/demo"]
+enabled_tools = ["get_analysis_context", "preview_review", "submit_review", "get_review_status"]

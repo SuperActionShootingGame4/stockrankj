@@ -1,0 +1,9 @@
+[Unit]
+Description=Stock Rank: 再確認（19・20・21時 日本時間）
+
+[Timer]
+OnCalendar=*-*-* 19,20,21:00:00 Asia/Tokyo
+Persistent=false
+
+[Install]
+WantedBy=timers.target

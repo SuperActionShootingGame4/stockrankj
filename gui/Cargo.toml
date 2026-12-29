@@ -1,0 +1,16 @@
+[package]
+name = "stockrank-gui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
+serde_json.workspace = true
+stockrank-domain.workspace = true
+rustix = { version = "1", features = ["process"] }
+
+[build-dependencies]
+cxx-qt-build = "0.10"

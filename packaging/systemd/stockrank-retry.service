@@ -1,0 +1,8 @@
+[Unit]
+Description=Stock Rank: 未到着・一時障害の再確認
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stockrank daily --retry-pending
+UMask=0077
+NoNewPrivileges=true

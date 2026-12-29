@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Stock Rank
+Comment=日本株の買い候補ランキング
+Exec=stockrank-gui
+Icon=stockrank
+Categories=Office;Finance;
+Terminal=false

@@ -1,0 +1,9 @@
+[Unit]
+Description=Stock Rank: 提案の回収（8時台 毎分 日本時間）
+
+[Timer]
+OnCalendar=*-*-* 08:*:00 Asia/Tokyo
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

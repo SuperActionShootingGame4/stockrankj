@@ -1,0 +1,1 @@
+Stock Rank の接続テストをしてください。get_analysis_context で mode が demo であることを確認し、違えばそこで終了。架空の銘柄のため検索は不要です。model_label を demo、market_summary を「接続テスト」とし、全銘柄を unverified、各補正値0、理由「架空データ」、出典は空配列で preview_review に渡してください。正常なら同じ引数で submit_review し、get_review_status の受付IDと状態を教えてください。これら4ツールのみを使ってください。

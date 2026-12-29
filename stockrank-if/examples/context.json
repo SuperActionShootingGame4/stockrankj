@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.1",
+  "mode": "demo",
+  "run_id": "sample-20261211",
+  "snapshot_id": "r01",
+  "news_from": "2026-12-11T15:30:00+09:00",
+  "news_cutoff": "2026-12-14T08:00:00+09:00",
+  "entry_at": "2026-12-14T09:00:00+09:00",
+  "target_at": "2026-12-18T15:30:00+09:00",
+  "fee_bp": 20,
+  "risk_weight": 0.25,
+  "candidates": [
+    {
+      "code": "111A0",
+      "name": "架空A工業",
+      "sector": "機械",
+      "base_rank": 1,
+      "base_target_yen": 2030,
+      "base_trade_bp": 130,
+      "sigma_bp": 120
+    },
+    {
+      "code": "222B0",
+      "name": "架空B商事",
+      "sector": "卸売業",
+      "base_rank": 2,
+      "base_target_yen": 1265,
+      "base_trade_bp": 155,
+      "sigma_bp": 200
+    },
+    {
+      "code": "333C0",
+      "name": "架空C電機",
+      "sector": "電気機器",
+      "base_rank": 3,
+      "base_target_yen": 867,
+      "base_trade_bp": 95,
+      "sigma_bp": 110
+    }
+  ]
+}

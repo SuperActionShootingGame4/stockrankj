@@ -1,0 +1,11 @@
+[Unit]
+Description=Stock Rank: 開始時の補完
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stockrank recover
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

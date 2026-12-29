@@ -1,0 +1,12 @@
+[package]
+name = "stockrank-exchange"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+stockrank-domain.workspace = true
+stockrank-ai-contract.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

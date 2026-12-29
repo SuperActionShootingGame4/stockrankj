@@ -1,0 +1,21 @@
+[package]
+name = "stockrank-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+stockrank-domain.workspace = true
+stockrank-market-data.workspace = true
+stockrank-forecast.workspace = true
+stockrank-ai-contract.workspace = true
+stockrank-exchange.workspace = true
+stockrank-store.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = "0.32"
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,48 @@
+# Rustのビルド生成物（Cargo.lock は管理対象）
+/target/
+/.cargo-home/
+*.rs.bk
+
+# 梱包の生成物（packaging/build-deb.sh）
+/dist/
+*.deb
+
+# 試験の作業領域
+/.work/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# 実行ファイル・ライブラリ・中間生成物
+*.o
+*.a
+*.so
+*.so.*
+*.exe
+*.dll
+
+# データベース（SQLite本体と付随ファイル）
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# 認証情報
+.env
+.env.*
+
+# 端末固有の設定・一時ファイル
+# .qmlls.ini はCXX-Qtのビルド時に生成され、絶対パスを含む
+.qmlls.ini
+.claude/settings.local.json
+.exchange.lock
+*.log
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/

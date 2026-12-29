@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "1.1"
+      ]
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+    },
+    "model_label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "画面で確認できるモデル名。不明なら unknown。クライアント名は起動引数で固定。"
+    },
+    "market_summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5,
+            "pattern": "^[A-Z0-9]{4}0$"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "adjust",
+              "unchanged",
+              "exclude",
+              "unverified"
+            ]
+          },
+          "target_delta_bp": {
+            "type": "integer",
+            "minimum": -200,
+            "maximum": 200,
+            "description": "一次予測終値に対する相対補正。100 bp は +1%。"
+          },
+          "trade_delta_bp": {
+            "type": "integer",
+            "minimum": -200,
+            "maximum": 200,
+            "description": "翌営業日の始値から5営業日目の終値までの費用前予測への加算。100 bp は +1ポイント。"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 320
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1500,
+                  "pattern": "^https://[^\\s]+$"
+                },
+                "published_at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 25,
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+                }
+              },
+              "required": [
+                "title",
+                "url",
+                "published_at"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "code",
+          "decision",
+          "target_delta_bp",
+          "trade_delta_bp",
+          "reason",
+          "sources"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 30
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "snapshot_id",
+    "model_label",
+    "market_summary",
+    "reviews"
+  ],
+  "additionalProperties": false
+}

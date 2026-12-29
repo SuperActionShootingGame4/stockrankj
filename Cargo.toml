@@ -1,0 +1,30 @@
+[workspace]
+members = ["crates/*", "cli", "stockrank-if", "gui"]
+default-members = ["cli", "stockrank-if"]
+
+resolver = "2"
+
+[workspace.package]
+version = "1.2.1"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+stockrank-domain = { path = "crates/domain" }
+stockrank-market-data = { path = "crates/market_data" }
+stockrank-forecast = { path = "crates/forecast" }
+stockrank-ai-contract = { path = "crates/ai_contract" }
+stockrank-exchange = { path = "crates/exchange" }
+stockrank-store = { path = "crates/store" }
+stockrank-engine = { path = "crates/engine" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1

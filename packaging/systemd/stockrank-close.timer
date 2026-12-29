@@ -1,0 +1,10 @@
+[Unit]
+Description=Stock Rank: 締切の固定（9:00 日本時間）
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Tokyo
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

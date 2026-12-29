@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "stockrank": {
+      "type": "stdio",
+      "command": "/usr/bin/stockrank-mcp",
+      "args": ["--client", "claude", "--demo-dir", "/home/USER/.local/share/stockrank/demo"]
+    }
+  }
+}

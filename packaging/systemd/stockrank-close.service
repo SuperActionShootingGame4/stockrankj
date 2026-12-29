@@ -1,0 +1,8 @@
+[Unit]
+Description=Stock Rank: 締切の固定
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stockrank ai close-due
+UMask=0077
+NoNewPrivileges=true

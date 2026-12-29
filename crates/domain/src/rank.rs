@@ -1,0 +1,140 @@
+use crate::{Features, Settings};
+use serde::{Deserialize, Serialize};
+
+/// 05章を通過した1銘柄の予測。reason が空なら候補。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Prediction {
+    pub code: String,
+    pub name: String,
+    pub market: String,
+    pub sector: String,
+    pub close: f64,
+    pub target: f64,
+    pub trade: f64,
+    pub sigma: f64,
+    pub median: f64,
+    pub net: f64,
+    pub score: f64,
+    pub rank: Option<u32>,
+    pub reason: String,
+    pub source: String,
+    pub features: Option<Features>,
+    /// モデルA・Bの標準化特徴量ごとの寄与
+    pub contributions: Option<[Features; 2]>,
+    pub intercepts: Option<[f64; 2]>,
+}
+pub const ABNORMAL: &str = "予測異常";
+pub const EXCLUDED: &str = "見送り";
+
+/// 07章の採用条件と並び順。reason に見送り等が入っている行は圏外のままにする。
+pub fn rank(rows: &mut [Prediction], cfg: &Settings) {
+    for r in rows.iter_mut() {
+        r.rank = None;
+        r.net = r.trade - cfg.fee();
+        r.score = 100. * (r.net - cfg.risk * r.sigma * 5f64.sqrt());
+        if r.reason == EXCLUDED {
+            continue;
+        }
+        let finite = [r.target, r.trade, r.net, r.score]
+            .iter()
+            .all(|v| v.is_finite());
+        r.reason = if !finite || r.trade < -1. || r.target <= 0. {
+            ABNORMAL
+        } else if r.net <= 0. {
+            "費用後が0以下"
+        } else if r.score <= 0. {
+            "スコアが0以下"
+        } else {
+            ""
+        }
+        .into();
+    }
+    rows.sort_by(|a, b| {
+        (!a.reason.is_empty())
+            .cmp(&!b.reason.is_empty())
+            .then(b.score.total_cmp(&a.score))
+            .then(b.net.total_cmp(&a.net))
+            .then(b.median.total_cmp(&a.median))
+            .then(a.code.cmp(&b.code))
+    });
+    for (i, r) in rows
+        .iter_mut()
+        .take_while(|r| r.reason.is_empty())
+        .enumerate()
+    {
+        r.rank = Some(i as u32 + 1);
+    }
+}
+
+/// 率をbpの整数へ。ちょうど半分は0から遠い側。
+pub fn to_bp(v: f64) -> i64 {
+    (v * 10000.).round() as i64
+}
+pub fn yen2(v: f64) -> f64 {
+    (v * 100.).round() / 100.
+}
+/// 小数2桁の公開価格に bp の相対補正を適用し、10進で小数2桁へ丸める。
+pub fn adjust_yen(base: f64, delta_bp: i64) -> f64 {
+    let raw = (base * 100.).round() as i128 * i128::from(10000 + delta_bp);
+    let half = if raw < 0 { -5000 } else { 5000 };
+    ((raw + half) / 10000) as f64 / 100.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn row(code: &str, trade: f64, sigma: f64) -> Prediction {
+        Prediction {
+            code: code.into(),
+            target: 100.,
+            trade,
+            sigma,
+            median: 1e8,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn t08_section7_example_and_ties() {
+        let mut v = vec![
+            row("444D0", 0.011, 0.022),
+            row("333C0", 0.0095, 0.011),
+            row("222B0", 0.0155, 0.02),
+            row("111A0", 0.013, 0.012),
+        ];
+        rank(&mut v, &Settings::default());
+        let got: Vec<_> = v
+            .iter()
+            .map(|r| (r.code.as_str(), r.rank, format!("{:+.2}", r.score)))
+            .collect();
+        assert_eq!(got[0], ("111A0", Some(1), "+0.43".into()));
+        assert_eq!(got[1], ("222B0", Some(2), "+0.23".into()));
+        assert_eq!(got[2], ("333C0", Some(3), "+0.14".into()));
+        assert_eq!(got[3], ("444D0", None, "-0.33".into()));
+        let mut v = vec![row("200A0", 0.02, 0.01), row("100A0", 0.02, 0.01)];
+        rank(&mut v, &Settings::default());
+        assert_eq!(v[0].code, "100A0");
+    }
+    #[test]
+    fn t44_fee_applies_once_and_limits_hold() {
+        for (fee, net) in [(0, 0.06), (500, 0.01)] {
+            let cfg = Settings {
+                fee_bp: fee,
+                risk: 0.,
+                ..Default::default()
+            };
+            let mut v = vec![row("111A0", 0.06, 0.01)];
+            rank(&mut v, &cfg);
+            rank(&mut v, &cfg);
+            assert!((v[0].net - net).abs() < 1e-12);
+        }
+        assert!(Settings {
+            fee_bp: 501,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        assert_eq!(adjust_yen(2030., 100), 2050.3);
+        assert_eq!(adjust_yen(0.5, 100), 0.51);
+        assert_eq!((to_bp(0.00005), to_bp(-0.00005)), (1, -1));
+    }
+}

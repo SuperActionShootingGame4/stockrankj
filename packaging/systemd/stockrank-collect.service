@@ -1,0 +1,8 @@
+[Unit]
+Description=Stock Rank: 提案の回収
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stockrank ai collect
+UMask=0077
+NoNewPrivileges=true

@@ -1,0 +1,637 @@
+[
+  {
+    "name": "get_analysis_context",
+    "description": "取得可能な当期の一次予測と情報の締切を読む。demo の場合は実際のニュースを使わない。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "enum": [
+            "1.1"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "demo",
+            "live"
+          ]
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "news_from": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 25,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+        },
+        "news_cutoff": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 25,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+        },
+        "entry_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 25,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+        },
+        "target_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 25,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+        },
+        "fee_bp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "risk_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 5,
+                "pattern": "^[A-Z0-9]{4}0$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 90
+              },
+              "sector": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "base_rank": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30
+              },
+              "base_target_yen": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000000.0
+              },
+              "base_trade_bp": {
+                "type": "integer",
+                "minimum": -10000,
+                "maximum": 1000000
+              },
+              "sigma_bp": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            },
+            "required": [
+              "code",
+              "name",
+              "sector",
+              "base_rank",
+              "base_target_yen",
+              "base_trade_bp",
+              "sigma_bp"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "schema_version",
+        "mode",
+        "run_id",
+        "snapshot_id",
+        "news_from",
+        "news_cutoff",
+        "entry_at",
+        "target_at",
+        "fee_bp",
+        "risk_weight",
+        "candidates"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "preview_review",
+    "description": "全銘柄の差分を検査し補正後の概算を表示する。保存しない。出典は対象期間内。調整と見送りには出典必須。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "enum": [
+            "1.1"
+          ]
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "model_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "画面で確認できるモデル名。不明なら unknown。クライアント名は起動引数で固定。"
+        },
+        "market_summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 5,
+                "pattern": "^[A-Z0-9]{4}0$"
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "adjust",
+                  "unchanged",
+                  "exclude",
+                  "unverified"
+                ]
+              },
+              "target_delta_bp": {
+                "type": "integer",
+                "minimum": -200,
+                "maximum": 200,
+                "description": "一次予測終値に対する相対補正。100 bp は +1%。"
+              },
+              "trade_delta_bp": {
+                "type": "integer",
+                "minimum": -200,
+                "maximum": 200,
+                "description": "翌営業日の始値から5営業日目の終値までの費用前予測への加算。100 bp は +1ポイント。"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 320
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500,
+                      "pattern": "^https://[^\\s]+$"
+                    },
+                    "published_at": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 25,
+                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "url",
+                    "published_at"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "code",
+              "decision",
+              "target_delta_bp",
+              "trade_delta_bp",
+              "reason",
+              "sources"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "schema_version",
+        "run_id",
+        "snapshot_id",
+        "model_label",
+        "market_summary",
+        "reviews"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "demo",
+            "live"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 5,
+                "pattern": "^[A-Z0-9]{4}0$"
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "adjust",
+                  "unchanged",
+                  "exclude",
+                  "unverified"
+                ]
+              },
+              "target_yen": {
+                "type": "number"
+              },
+              "net_bp": {
+                "type": "integer",
+                "minimum": -10700,
+                "maximum": 1000200
+              },
+              "eligible": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "decision",
+              "target_yen",
+              "net_bp",
+              "eligible"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "run_id",
+        "snapshot_id",
+        "mode",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "submit_review",
+    "description": "同じ形式の差分を再検査し、クライアント別に承認待ちとして1回保存する。確定・発注は行わない。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "enum": [
+            "1.1"
+          ]
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "model_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "画面で確認できるモデル名。不明なら unknown。クライアント名は起動引数で固定。"
+        },
+        "market_summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 5,
+                "pattern": "^[A-Z0-9]{4}0$"
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "adjust",
+                  "unchanged",
+                  "exclude",
+                  "unverified"
+                ]
+              },
+              "target_delta_bp": {
+                "type": "integer",
+                "minimum": -200,
+                "maximum": 200,
+                "description": "一次予測終値に対する相対補正。100 bp は +1%。"
+              },
+              "trade_delta_bp": {
+                "type": "integer",
+                "minimum": -200,
+                "maximum": 200,
+                "description": "翌営業日の始値から5営業日目の終値までの費用前予測への加算。100 bp は +1ポイント。"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 320
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500,
+                      "pattern": "^https://[^\\s]+$"
+                    },
+                    "published_at": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 25,
+                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\+09:00$"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "url",
+                    "published_at"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "code",
+              "decision",
+              "target_delta_bp",
+              "trade_delta_bp",
+              "reason",
+              "sources"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "schema_version",
+        "run_id",
+        "snapshot_id",
+        "model_label",
+        "market_summary",
+        "reviews"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "demo",
+            "live"
+          ]
+        },
+        "client": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "claude"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "not_submitted"
+          ]
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 115
+        }
+      },
+      "required": [
+        "run_id",
+        "snapshot_id",
+        "mode",
+        "client",
+        "state",
+        "receipt_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_review_status",
+    "description": "このクライアントの受付状態だけを返す。queued はファイル受付済み。Qtでの採用の有無は返さない。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        }
+      },
+      "required": [
+        "run_id",
+        "snapshot_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "demo",
+            "live"
+          ]
+        },
+        "client": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "claude"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "not_submitted"
+          ]
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 115
+        }
+      },
+      "required": [
+        "run_id",
+        "snapshot_id",
+        "mode",
+        "client",
+        "state",
+        "receipt_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

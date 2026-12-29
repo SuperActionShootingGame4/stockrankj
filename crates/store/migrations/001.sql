@@ -1,0 +1,11 @@
+CREATE TABLE inputs(id INTEGER PRIMARY KEY,src TEXT,kind TEXT,day TEXT,body TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX lookup ON inputs(src,kind,day,id);
+CREATE TABLE runs(seq INTEGER PRIMARY KEY, id TEXT UNIQUE,day TEXT,deadline TEXT,at TEXT,version INTEGER,body TEXT);
+CREATE TABLE requests(seq INTEGER PRIMARY KEY,run TEXT,snap TEXT,body TEXT,cancelled INTEGER DEFAULT 0, UNIQUE(run,snap));
+CREATE TABLE receipts(id TEXT PRIMARY KEY,run TEXT,snap TEXT,client TEXT,packet TEXT,checked TEXT, UNIQUE(run,snap,client));
+CREATE TABLE documents(id TEXT PRIMARY KEY,raw BLOB);
+CREATE TABLE approvals(seq INTEGER PRIMARY KEY,op TEXT UNIQUE,run TEXT,snap TEXT,parent INTEGER,at TEXT,selection TEXT,rows TEXT);
+CREATE TABLE closed(day TEXT PRIMARY KEY,run TEXT,approval INTEGER);
+CREATE TABLE results(run TEXT,version INTEGER,body TEXT,PRIMARY KEY(run,version));
+CREATE TABLE config(id INTEGER PRIMARY KEY, body TEXT);
+PRAGMA user_version=1;

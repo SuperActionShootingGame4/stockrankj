@@ -1,0 +1,8 @@
+[Unit]
+Description=Stock Rank: 日次更新
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stockrank daily --scheduled
+UMask=0077
+NoNewPrivileges=true
