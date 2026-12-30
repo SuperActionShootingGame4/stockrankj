@@ -70,6 +70,7 @@ pub struct SettingsPatch {
     pub fee_bp: Option<u32>,
     pub risk: Option<f64>,
     pub minimum: Option<f64>,
+    pub min_sigma: Option<f64>,
     pub markets: Option<Vec<String>>,
     pub mcp: Option<bool>,
     pub source: Option<String>,
@@ -221,7 +222,7 @@ impl App {
         self.live_only()?;
         let mut s = self.settings.clone();
         macro_rules! set { ($($f:ident),*) => { $(if let Some(v) = p.$f { s.$f = v; })* } }
-        set!(fee_bp, risk, minimum, markets, mcp, source, import_dir, minute, top);
+        set!(fee_bp, risk, minimum, min_sigma, markets, mcp, source, import_dir, minute, top);
         if p.clear_budget {
             s.budget = None;
         }

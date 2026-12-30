@@ -25,7 +25,7 @@ ScrollView {
         const same = filled !== "" && rest(JSON.parse(filled)) === rest(s)
         filled = JSON.stringify(s)
         if (same) { source.currentIndex = sources.indexOf(s.source); return }
-        source.currentIndex = sources.indexOf(s.source); dir.text = s.import_dir; fee.text = s.fee_bp; risk.text = s.risk
+        source.currentIndex = sources.indexOf(s.source); dir.text = s.import_dir; fee.text = s.fee_bp; risk.text = s.risk; still.text = Number((s.min_sigma * 100).toFixed(4))
         minimum.text = s.minimum / 1e8; minute.value = s.minute; top.value = s.top; budget.text = s.budget || ""
         m1.checked = s.markets.indexOf("0111") >= 0; m2.checked = s.markets.indexOf("0112") >= 0; m3.checked = s.markets.indexOf("0113") >= 0
     }
@@ -56,7 +56,7 @@ ScrollView {
         if (!page.app.demo) page.app.call(["timers", "status"], function (ok, v) { if (ok) page.timers = v.timers })
     } }
     function save() {
-        const p = { source: sources[source.currentIndex], import_dir: dir.text, fee_bp: Number(fee.text), risk: Number(risk.text), minimum: Number(minimum.text) * 1e8, minute: minute.value, top: top.value,
+        const p = { source: sources[source.currentIndex], import_dir: dir.text, fee_bp: Number(fee.text), risk: Number(risk.text), min_sigma: Number(still.text) / 100, minimum: Number(minimum.text) * 1e8, minute: minute.value, top: top.value,
             markets: [m1, m2, m3].map((m, i) => m.checked ? ["0111", "0112", "0113"][i] : "").filter(v => v) }
         if (budget.text) p.budget = Number(budget.text); else p.clear_budget = true
         const moved = p.minute !== s.minute && timers.some(t => t.state === "稼働中")
@@ -126,6 +126,7 @@ ScrollView {
                 Txt { text: "最低売買代金（億円）" } TextField { id: minimum; validator: DoubleValidator { bottom: 0 } Accessible.name: "最低売買代金" }
                 Txt { text: "往復費用（0〜500bp）" } TextField { id: fee; validator: IntValidator { bottom: 0; top: 500 } Accessible.name: "往復費用" }
                 Txt { text: "リスク係数（0〜2）" } TextField { id: risk; validator: DoubleValidator { bottom: 0; top: 2 } Accessible.name: "リスク係数" }
+                Txt { text: "日次変動率の下限（0〜10%、0は除外なし）" } TextField { id: still; validator: DoubleValidator { bottom: 0; top: 10 } Accessible.name: "日次変動率の下限" }
             }
         }
         Card {

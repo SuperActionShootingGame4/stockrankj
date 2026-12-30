@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use stockrank_domain::{Error, Result};
 
 /// 値を取るオプション。ここにない名前は入力不備として拒否する。
-const VALUES: [&str; 31] = [
+const VALUES: [&str; 32] = [
     "lines",
     "demo-dir",
     "dir",
@@ -10,6 +10,7 @@ const VALUES: [&str; 31] = [
     "to",
     "top",
     "fee",
+    "min-volatility",
     "select-until",
     "run-id",
     "selection",

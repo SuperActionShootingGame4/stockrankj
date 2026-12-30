@@ -25,6 +25,7 @@ pub struct Prediction {
 }
 pub const ABNORMAL: &str = "予測異常";
 pub const EXCLUDED: &str = "見送り";
+pub const STILL: &str = "変動率が下限未満";
 
 /// 07章の採用条件と並び順。reason に見送り等が入っている行は圏外のままにする。
 pub fn rank(rows: &mut [Prediction], cfg: &Settings) {
@@ -40,6 +41,8 @@ pub fn rank(rows: &mut [Prediction], cfg: &Settings) {
             .all(|v| v.is_finite());
         r.reason = if !finite || r.trade < -1. || r.target <= 0. {
             ABNORMAL
+        } else if r.sigma < cfg.min_sigma {
+            STILL
         } else if r.net <= 0. {
             "費用後が0以下"
         } else if r.score <= 0. {
@@ -113,6 +116,40 @@ mod tests {
         let mut v = vec![row("200A0", 0.02, 0.01), row("100A0", 0.02, 0.01)];
         rank(&mut v, &Settings::default());
         assert_eq!(v[0].code, "100A0");
+    }
+    #[test]
+    fn low_volatility_rows_are_excluded_and_ranks_stay_consecutive() {
+        let rows = || {
+            vec![
+                row("111A0", 0.02, 0.0039),
+                row("222B0", 0.015, 0.004),
+                row("333C0", 0.014, 0.01),
+            ]
+        };
+        let mut v = rows();
+        rank(&mut v, &Settings::default());
+        assert_eq!((v[0].code.as_str(), v[0].rank), ("111A0", Some(1)));
+        let cfg = Settings {
+            min_sigma: 0.004,
+            ..Default::default()
+        };
+        let mut v = rows();
+        rank(&mut v, &cfg);
+        let got: Vec<_> = v.iter().map(|r| (r.code.as_str(), r.rank)).collect();
+        assert_eq!(
+            got,
+            [("222B0", Some(1)), ("333C0", Some(2)), ("111A0", None)]
+        );
+        assert_eq!(v[2].reason, STILL);
+        assert!(!Settings::default().fingerprint().contains("min_sigma"));
+        assert_ne!(cfg.fingerprint(), Settings::default().fingerprint());
+        for bad in [-0.001, 0.11, f64::NAN] {
+            let cfg = Settings {
+                min_sigma: bad,
+                ..Default::default()
+            };
+            assert!(cfg.validate().is_err());
+        }
     }
     #[test]
     fn t44_fee_applies_once_and_limits_hold() {

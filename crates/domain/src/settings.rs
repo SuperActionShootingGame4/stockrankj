@@ -8,6 +8,8 @@ pub struct Settings {
     pub fee_bp: u32,
     pub risk: f64,
     pub minimum: f64,
+    /// 日次変動率の下限。0は除外なし
+    pub min_sigma: f64,
     pub markets: Vec<String>,
     pub mcp: bool,
     /// csv、jquants-light、jquants-free
@@ -24,6 +26,7 @@ impl Default for Settings {
             fee_bp: 20,
             risk: 0.25,
             minimum: 1e8,
+            min_sigma: 0.,
             markets: ["0111", "0112", "0113"].map(String::from).to_vec(),
             mcp: false,
             source: "csv".into(),
@@ -48,6 +51,9 @@ impl Settings {
         }
         if !self.minimum.is_finite() || self.minimum < 0. {
             return bad("最低売買代金は0以上です");
+        }
+        if !(0.0..=0.1).contains(&self.min_sigma) {
+            return bad("日次変動率の下限は0〜10%です");
         }
         if self.markets.is_empty()
             || self
@@ -76,12 +82,17 @@ impl Settings {
         let mut m = self.markets.clone();
         m.sort();
         m.dedup();
-        format!(
+        let mut s = format!(
             "fee={};risk={:?};minimum={:?};markets={}",
             self.fee_bp,
             self.risk,
             self.minimum,
             m.join(",")
-        )
+        );
+        // 下限なしは、この設定がなかった版と同じ条件として扱う。
+        if self.min_sigma > 0. {
+            s += &format!(";min_sigma={:?}", self.min_sigma);
+        }
+        s
     }
 }

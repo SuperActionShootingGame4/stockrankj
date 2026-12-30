@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Item {
@@ -19,6 +20,11 @@ Item {
         return "費用後勝率 " + app.rate(s.win_rate) + "（評価済み" + s.evaluated + "／対象" + s.count + "件）　日別平均 " + app.pct(s.mean) + "　最悪の日 " + app.pct(s.worst_day)
             + "\n比較対象との差 " + app.pct(s.difference) + "（" + s.difference_days + "日）　予測終値の誤差 " + (s.mape === null ? "算出不可" : s.mape.toFixed(2) + "%（終値のままの予測 " + s.naive_mape.toFixed(2) + "%）")
             + "\n対象" + s.days + "日　候補0件 " + s.empty_days + "日　" + Object.keys(s.states).map(k => k + " " + s.states[k] + "件").join("　")
+    }
+    // 変動率の下限を使った検証だけ、一覧と結果で区別できるようにする。
+    function limit(p) {
+        const m = /min_sigma=([^;]+)/.exec(p.conditions || "")
+        return m ? "　変動率の下限 " + Number((Number(m[1]) * 100).toFixed(4)) + "%" : ""
     }
     Connections { target: page.app; function onChanged() { page.load() } }
     ColumnLayout {
@@ -94,20 +100,32 @@ Item {
                         TextField { id: bt; width: 130; placeholderText: "終了基準日" }
                         TextField { id: split; width: 190; placeholderText: "条件選択の終了日（任意）" }
                         TextField { id: fee; width: 110; placeholderText: "費用 bp"; validator: IntValidator { bottom: 0; top: 500 } }
+                        TextField { id: still; width: 160; placeholderText: "変動率の下限 %（任意）"; validator: DoubleValidator { bottom: 0; top: 10 } Accessible.name: "日次変動率の下限" }
                         Button {
                             text: "検証を実行"
                             onClicked: {
                                 const a = ["backtest", "--from", bf.text || page.info.backtest_range[0], "--to", bt.text || page.info.backtest_range[1], "--top", String(top.value)]
                                 if (split.text) a.push("--select-until", split.text)
                                 if (fee.text) a.push("--fee", fee.text)
+                                if (still.text) a.push("--min-volatility", still.text)
                                 page.app.job("過去検証", a, function (ok, v) { if (ok) page.result = v })
                             }
                         }
                     }
                     Card {
                         visible: !!page.result
-                        title: page.result ? "検証結果 " + page.result.params.from + " 〜 " + page.result.params.to + (page.result.exploratory ? "（探索用: 評価期間を見た後の条件変更）" : "") : ""
+                        title: page.result ? "検証結果 " + page.result.params.from + " 〜 " + page.result.params.to + page.limit(page.result.params) + (page.result.exploratory ? "（探索用: 評価期間を見た後の条件変更）" : "") : ""
                         Txt { Layout.fillWidth: true; text: page.result ? page.summary(page.result.summary) : "" }
+                        Button {
+                            text: "AI分析用に保存"
+                            onClicked: {
+                                const p = page.result.params
+                                save.resultId = page.result.id
+                                save.currentFile = save.currentFolder + "/backtest_" + p.from + "_" + p.to + ".json"
+                                save.open()
+                            }
+                        }
+                        Txt { Layout.fillWidth: true; text: "日別の成績と上位銘柄の予測・実績をJSONで保存します。自動送信はしません。外部のAIに渡す前に、データの利用条件を確認してください。" }
                         Txt { Layout.fillWidth: true; visible: !!page.result && !!page.result.evaluation_period; text: visible ? "【条件を選ぶ期間】\n" + page.summary(page.result.selection_period) + "\n【最終評価の期間】\n" + page.summary(page.result.evaluation_period) : "" }
                         Txt { Layout.fillWidth: true; text: page.result ? "後日取得したデータを使った日: " + page.result.later_version_days + "日。" + page.result.note + "。" : "" }
                         Repeater {
@@ -123,7 +141,7 @@ Item {
                             Button {
                                 required property var modelData
                                 readonly property var p: JSON.parse(modelData.params)
-                                text: page.app.clock(modelData.at) + "　" + p.from + " 〜 " + p.to + "　上位" + p.top + "件" + (modelData.exploratory ? "　探索用" : "")
+                                text: page.app.clock(modelData.at) + "　" + p.from + " 〜 " + p.to + "　上位" + p.top + "件" + page.limit(p) + (modelData.exploratory ? "　探索用" : "")
                                 onClicked: page.app.call(["backtest-result", "--id", String(modelData.id)], function (ok, v) { if (ok) page.result = v })
                             }
                         }
@@ -131,5 +149,14 @@ Item {
                 }
             }
         }
+    }
+    FileDialog {
+        id: save
+        property int resultId: 0
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["JSON (*.json)"]
+        // 既存ファイルの上書きは、この保存画面で利用者が確認する。
+        onAccepted: page.app.call(["backtest-result", "--id", String(resultId), "--overwrite", "--output", page.app.local(selectedFile)], function (ok, v) { if (ok) page.app.say("保存しました（" + v.days + "日分）") })
     }
 }

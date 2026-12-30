@@ -8,9 +8,13 @@ use crate::{
 use chrono::NaiveDate;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value as V};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use stockrank_ai_contract::{Context as Request, Decision, COMMON_INSTRUCTION, MCP_INSTRUCTION};
 use stockrank_domain::{rank::rank, Bar, Context, Error, Prediction, Result, FEATURE_NAMES};
+use stockrank_exchange::write_file;
 use stockrank_store::sql;
 
 /// 締切時に固定した、または現在の最終順位
@@ -425,8 +429,24 @@ impl App {
             .query_row("SELECT body FROM backtests WHERE id=?", [id], |r| r.get(0))
             .optional()
             .map_err(sql)?;
-        serde_json::from_str(&s.ok_or_else(|| Error::input("UNKNOWN", "検証結果がありません"))?)
-            .or_store("検証結果")
+        let mut v: V = serde_json::from_str(
+            &s.ok_or_else(|| Error::input("UNKNOWN", "検証結果がありません"))?,
+        )
+        .or_store("検証結果")?;
+        v["id"] = json!(id);
+        Ok(v)
+    }
+    /// 保存済みの検証結果をJSONファイルに書き出す。
+    pub fn export_backtest(&self, id: i64, output: &Path, overwrite: bool) -> Result<V> {
+        let v = self.backtest_result(id)?;
+        if output.symlink_metadata().is_ok() && !overwrite {
+            return Err(Error::input(
+                "EXISTS",
+                "既存のファイルがあります。上書きする場合は --overwrite を指定してください",
+            ));
+        }
+        write_file(output, format!("{v}\n").as_bytes(), overwrite)?;
+        Ok(json!({"output": output, "id": id, "days": v["days"].as_array().map_or(0, Vec::len)}))
     }
     #[allow(clippy::type_complexity)]
     fn fixed(

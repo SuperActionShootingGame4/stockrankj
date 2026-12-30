@@ -19,6 +19,8 @@ pub struct BacktestOptions {
     pub to: String,
     pub top: usize,
     pub fee_bp: Option<u32>,
+    /// 日次変動率の下限。省略時は設定値
+    pub min_sigma: Option<f64>,
     /// 条件を選ぶ期間の最終基準日。以後5営業日を空けて評価期間とする。
     pub select_until: Option<String>,
 }
@@ -48,8 +50,11 @@ impl App {
         let mut cfg = self.settings.clone();
         if let Some(f) = opt.fee_bp {
             cfg.fee_bp = f;
-            cfg.validate()?;
         }
+        if let Some(v) = opt.min_sigma {
+            cfg.min_sigma = v;
+        }
+        cfg.validate()?;
         let day = |s: &str| s.parse::<NaiveDate>().or_input("日付");
         let (from, to) = (day(&opt.from)?, day(&opt.to)?);
         let split = opt.select_until.as_deref().map(day).transpose()?;

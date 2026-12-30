@@ -24,9 +24,9 @@ const HELP: &str = "使い方: stockrank コマンド [オプション]
              quality --from 日付 --to 日付
              confirm-drop --day 日付 --market 市場 --version 入力版 --reason 理由
 予測と検証   daily [--dir DIR] [--scheduled] [--retry-pending]
-             backtest --from 日付 --to 日付 [--top K] [--fee BP] [--select-until 日付]
+             backtest --from 日付 --to 日付 [--top K] [--fee BP] [--min-volatility %] [--select-until 日付]
 参照         status / view [--kind base|final] [--run-id ID] [--selection ID]
-             detail --run-id ID --code コード / history [--from] [--to] [--top K] / backtest-result --id ID
+             detail --run-id ID --code コード / history [--from] [--to] [--top K] / backtest-result --id ID [--output FILE [--overwrite]]
 AI連携       ai publish [--run-id ID] [--reissue] / ai cancel / ai collect / ai close-due
              ai export-md --output FILE [--overwrite]
              ai import-md --input FILE --slot codex|claude [--queue --expected-digest 値]
@@ -167,6 +167,7 @@ fn run(a: &Args, app: App) -> Result<V> {
                 to: a.need("to")?.into(),
                 top: top.unwrap_or(default_top),
                 fee_bp: a.number("fee")?,
+                min_sigma: a.number::<f64>("min-volatility")?.map(|v| v / 100.),
                 select_until: text("select-until"),
             };
             app.job("backtest", None, || Ok((app.backtest(&opt)?, None)))
@@ -185,7 +186,13 @@ fn run(a: &Args, app: App) -> Result<V> {
             a.get("to"),
             top.unwrap_or(default_top).max(1),
         ),
-        ["backtest-result"] => app.backtest_result(a.number("id")?.unwrap_or(0)),
+        ["backtest-result"] => {
+            let id = a.number("id")?.unwrap_or(0);
+            match a.get("output") {
+                Some(_) => app.export_backtest(id, &a.path("output")?, a.has("overwrite")),
+                None => app.backtest_result(id),
+            }
+        }
         ["quality"] => app.quality_report(a.need("from")?, a.need("to")?),
         ["confirm-drop"] => app.confirm_drop(
             a.need("day")?,

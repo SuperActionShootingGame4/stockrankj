@@ -123,3 +123,79 @@ fn t13_failures_are_logged_and_exported_without_the_key() {
     assert!(!text.contains(key) && !text.contains(r.to_str().unwrap()));
     assert_eq!(cmd(&r, &export, "").status.code(), Some(2));
 }
+#[test]
+fn backtest_result_is_exported_without_silent_overwrite() {
+    let r = dir("backtest");
+    let run = |a: &[&str]| {
+        let o = cmd(&r, a, "");
+        assert!(
+            o.status.success(),
+            "{a:?} {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        last(&o)
+    };
+    let csv = r.join("csv");
+    let csv = csv.to_str().unwrap();
+    run(&[
+        "synthetic",
+        "--last",
+        "2026-06-30",
+        "--days",
+        "322",
+        "--output",
+        csv,
+    ]);
+    run(&["import", "--dir", csv]);
+    let range = run(&["history"])["backtest_range"].clone();
+    let day = range[0].as_str().unwrap();
+    let id = run(&["backtest", "--from", day, "--to", day])["result"]["id"].to_string();
+    let shown = run(&["backtest-result", "--id", &id]);
+    assert_eq!(shown["id"].to_string(), id);
+    let out = r.join("result.json");
+    let export = [
+        "backtest-result",
+        "--id",
+        &id,
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    assert_eq!(run(&export)["days"], 1);
+    let read = || serde_json::from_str::<V>(&fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(read(), shown);
+    assert!(!read()["days"][0]["top"].as_array().unwrap().is_empty());
+    fs::write(&out, "keep").unwrap();
+    assert_eq!(cmd(&r, &export, "").status.code(), Some(2));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "keep");
+    run(&[&export[..], &["--overwrite"]].concat());
+    assert_eq!(read(), shown);
+    // 検証だけの下限は結果に残り、設定は変えない。
+    let limited = [
+        "backtest",
+        "--from",
+        day,
+        "--to",
+        day,
+        "--min-volatility",
+        "10",
+    ];
+    let v = run(&limited)["result"].clone();
+    assert!(v["params"]["conditions"]
+        .as_str()
+        .unwrap()
+        .ends_with(";min_sigma=0.1"));
+    assert_eq!(v["days"][0]["top"], json!([]));
+    assert_eq!(run(&["settings"])["settings"]["min_sigma"], 0.0);
+    let over = [&limited[..6], &["10.1"]].concat();
+    assert_eq!(cmd(&r, &over, "").status.code(), Some(2));
+    let missing = r.join("missing.json");
+    let bad = [
+        "backtest-result",
+        "--id",
+        "999",
+        "--output",
+        missing.to_str().unwrap(),
+    ];
+    assert_eq!(cmd(&r, &bad, "").status.code(), Some(2));
+    assert!(!missing.exists());
+}
