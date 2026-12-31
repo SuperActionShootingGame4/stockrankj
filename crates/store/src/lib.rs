@@ -16,7 +16,7 @@ use stockrank_domain::{
 };
 use stockrank_market_data::{DayData, DayPart, Instrument};
 
-pub const SCHEMA: i64 = 2;
+pub const SCHEMA: i64 = 3;
 pub const GENERATIONS: usize = 7;
 
 pub struct Store {
@@ -74,7 +74,7 @@ impl Store {
             db,
             path: path.into(),
         };
-        Ok((s.version()? == SCHEMA).then_some(s))
+        Ok((2..=SCHEMA).contains(&s.version()?).then_some(s))
     }
     fn version(&self) -> Result<i64> {
         self.db
@@ -114,9 +114,13 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(sql)?;
         }
-        tx.execute_batch(include_str!("../migrations/002.sql"))
+        if from < 2 {
+            tx.execute_batch(include_str!("../migrations/002.sql"))
+                .map_err(sql)?;
+            copy_legacy(&tx, now)?;
+        }
+        tx.execute_batch(include_str!("../migrations/003.sql"))
             .map_err(sql)?;
-        copy_legacy(&tx, now)?;
         tx.commit().map_err(sql)
     }
 

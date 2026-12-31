@@ -13,24 +13,30 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use stockrank_domain::{log, Context, Error, Kind, Progress, Quiet, Result, SystemClock};
+use stockrank_domain::{log, Context, Error, Kind, Progress, Quiet, Ranking, Result, SystemClock};
 use stockrank_engine::{
-    plan_range, App, BacktestOptions, Choice, DailyOptions, EvalFilter, Paths, SettingsPatch,
+    plan_range, App, BacktestOptions, Choice, DailyOptions, EvalFilter, Paths, PortfolioOptions,
+    SettingsPatch,
 };
 
 const HELP: &str = "使い方: stockrank コマンド [オプション]
 
 市場データ   import --dir DIR [--preview] / sync --from 日付 --to 日付
+             import-events --input FILE [--preview] / sync-financials --from 日付 --to 日付 [--refresh]
              quality --from 日付 --to 日付
              confirm-drop --day 日付 --market 市場 --version 入力版 --reason 理由
 予測と検証   daily [--dir DIR] [--scheduled] [--retry-pending]
-             backtest --from 日付 --to 日付 [--top K] [--fee BP] [--min-volatility %] [--select-until 日付]
+             backtest --from 日付 --to 日付 [--top K] [--fee BP] [--select-until 日付] [--train-days 日数]
+               [--ranking separate|legacy] [--min-volatility %] [--max-volatility %]
+               [--financials on|off] [--compare] [--reconstruct-events] [--plan-only]
+               [--capital 円 [--lot 株数] [--daily-bp BP] [--allow-duplicates]]
+             backtest-run --id 計画番号
 参照         status / view [--kind base|final] [--run-id ID] [--selection ID]
              detail --run-id ID --code コード / history [--from] [--to] [--top K] / backtest-result --id ID [--output FILE [--overwrite]]
 AI連携       ai publish [--run-id ID] [--reissue] / ai cancel / ai collect / ai close-due
              ai export-md --output FILE [--overwrite]
              ai import-md --input FILE --slot codex|claude [--queue --expected-digest 値]
-             ai compare [--run-id ID] / ai evaluate [--from] [--to] [--top K] [--model] [--sector]
+             ai compare [--run-id ID] / ai evaluate [--from] [--to] [--top K] [--model] [--sector] [--paper-only]
              ai try、ai confirm（選択内容のJSONを標準入力で渡す）
              ai service --receipt ID --service 名前
 設定         settings [--set JSON] / api-key（標準入力） / session --day 日付 --open HH:MM --close HH:MM
@@ -137,6 +143,19 @@ fn run(a: &Args, app: App) -> Result<V> {
             let _lock = app.job_lock()?;
             app.import_dir(&a.path("dir")?, a.has("preview"))
         }
+        ["import-events"] => {
+            let _lock = app.job_lock()?;
+            app.import_events(&a.path("input")?, a.has("preview"))
+        }
+        ["sync-financials"] => {
+            let _lock = app.job_lock()?;
+            app.job("sync-financials", None, || {
+                Ok((
+                    app.sync_financials(a.need("from")?, a.need("to")?, a.has("refresh"))?,
+                    None,
+                ))
+            })
+        }
         ["sync"] => {
             let _lock = app.job_lock()?;
             app.job("sync", None, || {
@@ -161,7 +180,29 @@ fn run(a: &Args, app: App) -> Result<V> {
             }
             Ok(v)
         }
+        ["backtest-run"] => {
+            let _lock = app.job_lock()?;
+            app.job("backtest", None, || {
+                Ok((app.run_plan(a.number("id")?.unwrap_or(0))?, None))
+            })
+        }
         ["backtest"] => {
+            let _lock = app.job_lock()?;
+            let portfolio = match a.number("capital")? {
+                Some(capital) => Some(PortfolioOptions {
+                    capital,
+                    lot: a.number("lot")?.unwrap_or(100),
+                    daily_bp: a.number("daily-bp")?.unwrap_or(2000),
+                    allow_duplicates: a.has("allow-duplicates"),
+                }),
+                None if a.get("lot").is_some()
+                    || a.get("daily-bp").is_some()
+                    || a.has("allow-duplicates") =>
+                {
+                    return Err(Error::input("ARGS", "資金検証には--capitalが必要です"));
+                }
+                None => None,
+            };
             let opt = BacktestOptions {
                 from: a.need("from")?.into(),
                 to: a.need("to")?.into(),
@@ -169,8 +210,29 @@ fn run(a: &Args, app: App) -> Result<V> {
                 fee_bp: a.number("fee")?,
                 min_sigma: a.number::<f64>("min-volatility")?.map(|v| v / 100.),
                 select_until: text("select-until"),
+                max_sigma: a.number::<f64>("max-volatility")?.map(|v| v / 100.),
+                ranking: match a.get("ranking") {
+                    None => None,
+                    Some("separate") => Some(Ranking::Separate),
+                    Some("legacy") => Some(Ranking::Legacy),
+                    _ => return Err(Error::input("ARGS", "--rankingはseparateまたはlegacyです")),
+                },
+                financials: match a.get("financials") {
+                    None => None,
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => return Err(Error::input("ARGS", "--financialsはonまたはoffです")),
+                },
+                train_days: a.number("train-days")?,
+                compare: a.has("compare"),
+                reconstruct_events: a.has("reconstruct-events"),
+                portfolio,
             };
-            app.job("backtest", None, || Ok((app.backtest(&opt)?, None)))
+            if a.has("plan-only") {
+                app.plan_backtest(&opt)
+            } else {
+                app.job("backtest", None, || Ok((app.backtest(&opt)?, None)))
+            }
         }
         ["status"] => app.status(),
         ["view"] => {
@@ -205,7 +267,7 @@ fn run(a: &Args, app: App) -> Result<V> {
                 let p: SettingsPatch = serde_json::from_str(s).or_input("設定")?;
                 app.change_settings(p)?;
             }
-            let mut v = json!({"settings": app.settings, "api_key_saved": app.has_api_key(), "demo": app.demo});
+            let mut v = json!({"settings": app.settings, "events":app.event_status()?, "api_key_saved": app.has_api_key(), "demo": app.demo});
             let today = app.now().date_naive();
             v["sync_ranges"] = json!({
                 "jquants-free": plan_range(today, true),
@@ -257,6 +319,7 @@ fn run(a: &Args, app: App) -> Result<V> {
             to: text("to"),
             model: text("model"),
             sector: text("sector"),
+            paper_only: a.has("paper-only"),
             top: top.unwrap_or(default_top).max(1),
         }),
         ["ai", "service"] => app.label_service(a.need("receipt")?, a.need("service")?),
@@ -301,7 +364,15 @@ fn main() {
         a.words.first().is_some_and(|w| {
             matches!(
                 w.as_str(),
-                "import" | "sync" | "daily" | "backtest" | "backup" | "restore"
+                "import"
+                    | "import-events"
+                    | "sync"
+                    | "sync-financials"
+                    | "daily"
+                    | "backtest"
+                    | "backtest-run"
+                    | "backup"
+                    | "restore"
             )
         })
     });

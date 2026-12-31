@@ -1,7 +1,7 @@
-//! 9特徴量のリッジ回帰。基準日より後の値は入力に使わない。
+//! 価格・業績の特徴量を用いるリッジ回帰。基準日より後の値は入力に使わない。
 use nalgebra::{SMatrix, SVector};
 use serde::{Deserialize, Serialize};
-use stockrank_domain::{Bar, Error, Result};
+use stockrank_domain::{rank::read_vector, Bar, Error, Result, N_FEATURES as N};
 
 pub type X = stockrank_domain::Features;
 pub const PENALTY: f64 = 0.01;
@@ -42,6 +42,11 @@ pub fn features(b: &[Bar]) -> Option<(X, f64)> {
         (v.va / median).ln(),
         v.o / c[1] - 1.,
         (v.h - v.l) / c[1],
+        // 決算・会社予想は公表時点で追加する。
+        0.,
+        0.,
+        0.,
+        0.,
     ];
     x.iter().all(|v| v.is_finite()).then_some((x, median))
 }
@@ -61,8 +66,11 @@ pub fn label(b: &[Bar], trade: bool) -> Option<f64> {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Model {
+    #[serde(deserialize_with = "read_vector")]
     pub mean: X,
+    #[serde(deserialize_with = "read_vector")]
     pub sd: X,
+    #[serde(deserialize_with = "read_vector")]
     pub beta: X,
     pub intercept: f64,
     pub rows: usize,
@@ -70,16 +78,11 @@ pub struct Model {
 }
 impl ForecastModel for Model {
     fn train(data: &[(X, f64)], days: usize) -> Result<Self> {
-        if days < MIN_DAYS || data.len() < MIN_ROWS {
-            return Err(Error::calc(
-                "TRAINING",
-                format!(
-                    "学習データが不足しています（{days}日・{}行、必要は{MIN_DAYS}日・{MIN_ROWS}行）",
-                    data.len()
-                ),
-            ));
+        let mut stats = Moments::default();
+        for (x, y) in data {
+            stats.add(x, *y);
         }
-        Self::fit(data, days)
+        stats.train(days, true)
     }
     fn predict(&self, x: &X) -> (f64, X) {
         let mut z = self.normalize(x);
@@ -89,50 +92,105 @@ impl ForecastModel for Model {
         (self.intercept + z.iter().sum::<f64>(), z)
     }
 }
-impl Model {
-    fn fit(data: &[(X, f64)], days: usize) -> Result<Self> {
-        let n = data.len() as f64;
-        let mut m = Self {
-            mean: [0.; 9],
-            sd: [0.; 9],
-            beta: [0.; 9],
-            intercept: 0.,
-            rows: data.len(),
-            days,
+/// 1日ごとの中心化した積和。日をまたいで結合できるので、長期検証では
+/// 同じ正解行を毎日252回走査せず、窓の内側だけから回帰係数を求める。
+type Vector = SVector<f64, N>;
+type Matrix = SMatrix<f64, N, N>;
+#[derive(Clone, Default)]
+pub struct Moments {
+    n: usize,
+    x: Vector,
+    y: f64,
+    xx: Matrix,
+    xy: Vector,
+}
+impl Moments {
+    pub fn count(&self) -> usize {
+        self.n
+    }
+    pub fn add(&mut self, x: &X, y: f64) {
+        let dx = Vector::from(*x) - self.x;
+        let dy = y - self.y;
+        self.n += 1;
+        let w = 1. / self.n as f64;
+        self.x += dx * w;
+        self.y += dy * w;
+        self.xx.syger(1. - w, &dx, &dx, 1.);
+        self.xy += dx * ((1. - w) * dy);
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        if other.n == 0 {
+            return;
+        }
+        let dx = other.x - self.x;
+        let dy = other.y - self.y;
+        let w = other.n as f64 / (self.n + other.n) as f64;
+        let correction = self.n as f64 * w;
+        self.x += dx * w;
+        self.y += dy * w;
+        self.xx += other.xx;
+        self.xx.syger(correction, &dx, &dx, 1.);
+        self.xy += other.xy + dx * (correction * dy);
+        self.n += other.n;
+    }
+
+    pub fn train(&self, days: usize, financials: bool) -> Result<Model> {
+        if days < MIN_DAYS || self.n < MIN_ROWS {
+            return Err(Error::calc("TRAINING", format!(
+                "学習データが不足しています（{days}日・{}行、必要は{MIN_DAYS}日・{MIN_ROWS}行）",self.n)));
+        }
+        self.solve(days, financials)
+    }
+
+    fn solve(&self, days: usize, financials: bool) -> Result<Model> {
+        let n = self.n as f64;
+        let width = if financials {
+            N
+        } else {
+            stockrank_domain::PRICE_FEATURES
         };
-        let mean_y = data.iter().map(|(_, y)| y).sum::<f64>() / n;
-        for j in 0..9 {
-            m.mean[j] = data.iter().map(|(x, _)| x[j]).sum::<f64>() / n;
-            // 定数列は丸め誤差による微小な分散を持たせず、寄与を0にする。
-            if data.iter().any(|(x, _)| x[j] != data[0].0[j]) {
-                let ss = data.iter().map(|(x, _)| (x[j] - m.mean[j]).powi(2));
-                m.sd[j] = (ss.sum::<f64>() / n).sqrt();
+        let mut mean: X = self.x.into();
+        mean[width..].fill(0.);
+        let sd: X = std::array::from_fn(|i| {
+            if i < width {
+                (self.xx[(i, i)] / n).sqrt()
+            } else {
+                0.
             }
-        }
-        let mut gram = SMatrix::<f64, 9, 9>::zeros();
-        let mut rhs = SVector::<f64, 9>::zeros();
-        let mut sum = SVector::<f64, 9>::zeros();
-        for (x, y) in data {
-            let z = SVector::from(m.normalize(x));
-            gram.syger(1., &z, &z, 1.);
-            rhs += z * (y - mean_y);
-            sum += z;
-        }
-        for i in 0..9 {
+        });
+        let mut gram = Matrix::zeros();
+        let mut rhs = Vector::zeros();
+        for i in 0..N {
+            if sd[i] > 0. {
+                rhs[i] = self.xy[i] / sd[i];
+                for j in 0..=i {
+                    if sd[j] > 0. {
+                        gram[(i, j)] = self.xx[(i, j)] / (sd[i] * sd[j]);
+                    }
+                }
+            }
             gram[(i, i)] += n * PENALTY;
         }
-        // コレスキー分解は下三角だけを参照する。
         let beta = gram
             .cholesky()
             .ok_or_else(|| Error::calc("REGRESSION", "回帰の方程式を解けません"))?
             .solve(&rhs);
-        m.beta = beta.into();
-        m.intercept = mean_y - (sum / n).dot(&beta);
-        if !m.intercept.is_finite() || m.beta.iter().any(|v| !v.is_finite()) {
+        if !self.y.is_finite() || beta.iter().chain(&sd).chain(&mean).any(|v| !v.is_finite()) {
             return Err(Error::calc("REGRESSION", "回帰係数が有限値になりません"));
         }
-        Ok(m)
+        Ok(Model {
+            mean,
+            sd,
+            beta: beta.into(),
+            intercept: self.y,
+            rows: self.n,
+            days,
+        })
     }
+}
+
+impl Model {
     fn normalize(&self, x: &X) -> X {
         std::array::from_fn(|i| {
             if self.sd[i] > 0. {
@@ -149,11 +207,14 @@ mod tests {
     use super::*;
     #[test]
     fn known_solution() {
-        let mut a = [0.1; 9];
+        let mut a = [0.1; N];
         a[0] = -1.;
         let mut b = a;
         b[0] = 1.;
-        let m = Model::fit(&[(a, 0.), (b, 0.02)], 2).unwrap();
+        let mut stats = Moments::default();
+        stats.add(&a, 0.);
+        stats.add(&b, 0.02);
+        let m = stats.solve(2, true).unwrap();
         assert!((m.intercept - 0.01).abs() < 1e-10);
         assert!((m.beta[0] - 0.01 / 1.01).abs() < 1e-10);
         assert_eq!(m.beta[1], 0.);

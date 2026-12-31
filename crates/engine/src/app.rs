@@ -71,6 +71,9 @@ pub struct SettingsPatch {
     pub risk: Option<f64>,
     pub minimum: Option<f64>,
     pub min_sigma: Option<f64>,
+    pub max_sigma: Option<f64>,
+    pub ranking: Option<stockrank_domain::Ranking>,
+    pub financials: Option<bool>,
     pub markets: Option<Vec<String>>,
     pub mcp: Option<bool>,
     pub source: Option<String>,
@@ -110,6 +113,10 @@ impl App {
             .map_err(sql)?;
         let settings = match saved {
             Some(s) => serde_json::from_str(&s).or_store("設定")?,
+            None if !demo => Settings {
+                ranking: stockrank_domain::Ranking::Separate,
+                ..Settings::default()
+            },
             None => Settings::default(),
         };
         let exchange = Exchange::new(
@@ -222,7 +229,10 @@ impl App {
         self.live_only()?;
         let mut s = self.settings.clone();
         macro_rules! set { ($($f:ident),*) => { $(if let Some(v) = p.$f { s.$f = v; })* } }
-        set!(fee_bp, risk, minimum, min_sigma, markets, mcp, source, import_dir, minute, top);
+        set!(
+            fee_bp, risk, minimum, min_sigma, max_sigma, ranking, financials, markets, mcp, source,
+            import_dir, minute, top
+        );
         if p.clear_budget {
             s.budget = None;
         }

@@ -32,6 +32,7 @@ pub struct EvalFilter {
     pub to: Option<String>,
     pub model: Option<String>,
     pub sector: Option<String>,
+    pub paper_only: bool,
     pub top: usize,
 }
 impl App {
@@ -94,7 +95,7 @@ impl App {
             .map(|r| self.candidates(&r.run_id))
             .transpose()?;
         Ok(json!({
-            "mode": self.mode(), "run_id": run.as_ref().map(|r| &r.run_id), "day": run.as_ref().map(|r| r.day),
+            "events": self.event_status()?, "mode": self.mode(), "run_id": run.as_ref().map(|r| &r.run_id), "day": run.as_ref().map(|r| r.day),
             "decided_at": run.as_ref().map(|r| &r.decided_at), "candidates": n, "last_attempt": last.first(),
             "data_day": data.first().map(|d| &d["day"]), "after_open": late, "warnings": warnings,
             "last_publish_failure": publish.first().map(|p| &p["detail"]),
@@ -259,7 +260,7 @@ impl App {
                 };
                 json!({"code": r.code, "name": r.name, "market": r.market, "sector": r.sector, "close": r.close,
                     "target": r.target, "trade": r.trade, "sigma": r.sigma, "net": r.net, "score": r.score, "rank": r.rank,
-                    "reason": r.reason, "source": r.source, "median": r.median, "previous": was, "cost": r.close * 100.,
+                    "review": r.review, "reason": r.reason, "source": r.source, "median": r.median, "previous": was, "cost": r.close * 100.,
                     "base_rank": base_rank.get(&r.code), "favorite": stars.contains(&r.code), "outcome": o})
             })
             .collect();
@@ -345,7 +346,11 @@ impl App {
         candles.reverse();
         let explain = row.contributions.zip(row.intercepts).map(|(c, i)| {
             let one = |k: usize| {
-                let mut v: Vec<_> = (0..9)
+                let mut v: Vec<_> = (0..if run.settings.financials {
+                    FEATURE_NAMES.len()
+                } else {
+                    stockrank_domain::PRICE_FEATURES
+                })
                     .map(|j| json!({"name": FEATURE_NAMES[j], "value": c[k][j]}))
                     .collect();
                 v.sort_by(|a, b| {
@@ -416,10 +421,16 @@ impl App {
               json_extract(body,'$.later_version_days') AS later FROM backtests ORDER BY id DESC LIMIT 50",
             [],
         )?;
+        let pending = self.query(
+            "SELECT id,created_at,evaluation_from,evaluation_to,
+            json_extract(params,'$.opt.top') AS top,json_extract(params,'$.cfg.source') AS source
+            FROM backtest_plans WHERE result_id IS NULL ORDER BY id DESC",
+            [],
+        )?;
         let missing = self.query("SELECT day,state FROM evaluation_sets WHERE state<>'fixed' AND day BETWEEN ? AND ? ORDER BY day DESC", [a, b])?;
         Ok(
             json!({"runs": runs, "selections": selections, "live": {"top": k, "days": days, "summary": summarize(&days)},
-            "missing": missing, "backtests": backtests, "backtest_range": self.backtest_range()?}),
+            "missing": missing, "plans":pending, "backtests": backtests, "backtest_range": self.backtest_range()?}),
         )
     }
     pub fn backtest_result(&self, id: i64) -> Result<V> {
@@ -588,6 +599,8 @@ impl App {
         let mut excluded = Vec::new();
         let mut absent: BTreeMap<&str, usize> = BTreeMap::new();
         let mut no_request = 0;
+        let mut adopted_days = 0;
+        let mut receipts_used = Vec::new();
         for (run, selection, snap, _, receipts) in self.fixed(f.from.as_deref(), f.to.as_deref())? {
             let Some(snap) = snap else {
                 no_request += 1;
@@ -610,6 +623,10 @@ impl App {
                 .map(|id| self.selection_rows(id))
                 .transpose()?
                 .filter(|r| !r.is_empty());
+            if pick.is_some() {
+                adopted_days += 1;
+                if f.paper_only { continue; }
+            }
             let k = f.top.max(1).min(cx.candidates.len());
             let mut versions = vec![
                 ("base", base.clone()),
@@ -619,9 +636,14 @@ impl App {
                 match ps.get(c) {
                     Some(p) => {
                         versions.push((c, adopt(&base, p, &run)));
+                        receipts_used.push(json!({
+                            "day":run.day,"slot":c,"run_id":run.run_id,"snapshot_id":snap,
+                            "receipt_id":p.receipt_id,"model":p.model,"checked_at":p.checked_at,
+                            "entry_at":run.window.entry_at,"selection_id":selection,
+                        }));
                         self.count_rows(
                             c,
-                            &cx,
+                            f.sector.as_deref(),
                             p,
                             &base,
                             &out,
@@ -654,15 +676,19 @@ impl App {
         for (name, days) in &series {
             let mut s = summary(days);
             // 差は、双方が評価できる同じ日だけを対にして求める。
-            let diff: Vec<_> = days
+            let diff: Vec<_> = base
                 .iter()
-                .filter_map(|d| {
-                    let b = base.iter().find(|b| b["day"] == d["day"])?;
+                .map(|b| {
+                    let d = days.iter().find(|d| b["day"] == d["day"])?;
                     Some(d["mean"].as_f64()? - b["mean"].as_f64()?)
                 })
                 .collect();
-            s["vs_base"] = json!(mean(diff.iter().copied()));
-            s["vs_base_days"] = json!(diff.len());
+            let comparable:Vec<_> = diff.iter().flatten().copied().collect();
+            s["vs_base"] = json!(mean(comparable.iter().copied()));
+            s["vs_base_days"] = json!(comparable.len());
+            s["vs_base_better"] = json!(comparable.iter().filter(|v| **v > 0.).count());
+            s["vs_base_worse"] = json!(comparable.iter().filter(|v| **v < 0.).count());
+            s["vs_base_ci95"] = json!(crate::validation::interval(&diff));
             if let Some(c) = counts.get(name) {
                 let total = c["total"].max(1) as f64;
                 let n = |k: &str| c.get(k).copied().unwrap_or(0) as f64;
@@ -680,21 +706,31 @@ impl App {
             .iter()
             .map(|(c, v)| {
                 let avg = |k: &str| mean(v.iter().filter_map(|x| x[k].as_f64()));
-                (c, json!({"count": v.len(), "base_error": avg("base_error"), "adjusted_error": avg("adjusted_error"),
+                let improvements:Vec<_>=v.iter().filter_map(|x|x["error_reduction"].as_f64()).collect();
+                (c, json!({"count": v.len(),
+                    "price_evaluated":v.iter().filter(|x|x["base_error"].is_number()).count(),
+                    "trade_evaluated":improvements.len(),"pending_or_missing":v.len()-improvements.len(),
+                    "trade_better":improvements.iter().filter(|v|**v>0.).count(),
+                    "trade_worse":improvements.iter().filter(|v|**v<0.).count(),
+                    "base_trade_mae":avg("base_trade_error"),"adjusted_trade_mae":avg("adjusted_trade_error"),
+                    "trade_error_reduction":avg("error_reduction"),
+                    "base_error": avg("base_error"), "adjusted_error": avg("adjusted_error"),
                     "base_direction": avg("base_direction"), "adjusted_direction": avg("adjusted_direction")}))
             })
             .collect();
         let models = self.query("SELECT DISTINCT model FROM ai_reviews ORDER BY model", [])?;
         Ok(
             json!({"top": f.top, "table": table, "days": series, "excluded": excluded, "adjust_effect": effects,
-            "absent_days": absent, "days_without_request": no_request, "models": models}),
+            "absent_days": absent, "days_without_request": no_request, "models": models,
+            "mode":self.mode(), "paper_only":f.paper_only, "adopted_days":adopted_days,
+            "matched_receipts":receipts_used, "adjust_pairs":pairs}),
         )
     }
     #[allow(clippy::too_many_arguments)]
     fn count_rows(
         &self,
         slot: &'static str,
-        cx: &Request,
+        sector: Option<&str>,
         p: &Proposal,
         base: &[Prediction],
         out: &Outcomes,
@@ -703,13 +739,13 @@ impl App {
         excluded: &mut Vec<V>,
         pairs: &mut BTreeMap<&str, Vec<V>>,
     ) {
-        let c = counts.entry(slot).or_default();
-        *c.entry("total").or_default() += cx.candidates.len();
         for v in &p.review.reviews {
-            *c.entry(v.decision.name()).or_default() += 1;
-            let Some(b) = base.iter().find(|r| r.code == v.code) else {
+            let Some(b) = base.iter().find(|r| r.code == v.code && sector.is_none_or(|s|s == r.sector)) else {
                 continue;
             };
+            let c = counts.entry(slot).or_default();
+            *c.entry("total").or_default() += 1;
+            *c.entry(v.decision.name()).or_default() += 1;
             let o = out
                 .get(&v.code)
                 .copied()
@@ -727,7 +763,13 @@ impl App {
                 o.trade
                     .map(|r| f64::from(u8::from((t > 0.) == (r + run.settings.fee() > 0.))))
             };
+            let trade_error = |pred:f64| o.trade.map(|net| (pred-run.settings.fee()-net).abs());
+            let base_error=trade_error(b.trade);
+            let adjusted_error=trade_error(a.trade);
             pairs.entry(slot).or_default().push(json!({"day": run.day, "code": v.code, "base_error": error(b.target),
+                "receipt_id":p.receipt_id,"trade_state":o.trade_state,"model":p.model,
+                "base_trade_error":base_error,"adjusted_trade_error":adjusted_error,
+                "error_reduction":base_error.zip(adjusted_error).map(|(b,a)|b-a),
                 "adjusted_error": error(a.target), "base_direction": hit(b.trade), "adjusted_direction": hit(a.trade)}));
         }
     }

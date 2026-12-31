@@ -46,9 +46,9 @@ impl App {
             .collect();
         rank(&mut rows, &settings);
         let empty = || Model {
-            mean: [0.; 9],
-            sd: [0.; 9],
-            beta: [0.; 9],
+            mean: [0.; stockrank_domain::N_FEATURES],
+            sd: [0.; stockrank_domain::N_FEATURES],
+            beta: [0.; stockrank_domain::N_FEATURES],
             intercept: 0.,
             rows: 0,
             days: 0,

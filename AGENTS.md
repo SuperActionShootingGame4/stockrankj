@@ -6,6 +6,7 @@ Read `JapanStockRank_Spec_v1.2.md` for product requirements and acceptance tests
 
 - `crates/`: `domain`, `forecast`, `market_data`, `ai_contract`, `exchange`, `store`, and `engine` (use cases and acceptance tests)
 - `cli/` (`stockrank`), `stockrank-if/` (`stockrank-mcp`), and `gui/` (`stockrank-gui`, CXX-Qt, not a default member)
+- `tools/yahoo/`: optional Python script that builds import CSVs from JPX and Yahoo Finance; not packaged
 - `packaging/` for systemd user units, the deb script, licenses, and performance checks; `docs/` for the Japanese guide and test results
 
 The GUI runs the `stockrank` command and never writes the database. In `stockrank-if/`, `spec/` holds tool definitions and JSON schemas, `examples/` fictional fixtures, and `clients/` Codex and Claude configuration and prompts. Keep AI payloads at `schema_version` `"1.1"` for compatibility. Never edit an applied file in `crates/store/migrations/`; add a new one.
@@ -35,6 +36,8 @@ python3 -m venv .venv
 .venv/bin/python tests/check_contract.py
 .venv/bin/python tests/check_contract.py "$PWD/../target/release/stockrank-mcp"
 ```
+
+Test the CSV script from `tools/yahoo/` with `.venv/bin/python -m unittest` (no network).
 
 Keep embedded tool schemas synchronized with standalone schemas. Map new features to the acceptance cases in section 15 of the product specification.
 

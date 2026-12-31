@@ -1,4 +1,4 @@
-use crate::{Features, Settings};
+use crate::{Features, Ranking, Settings, N_FEATURES, PRICE_FEATURES};
 use serde::{Deserialize, Serialize};
 
 /// 05章を通過した1銘柄の予測。reason が空なら候補。
@@ -18,13 +18,49 @@ pub struct Prediction {
     pub rank: Option<u32>,
     pub reason: String,
     pub source: String,
+    /// 監理指定中のとき、警告の出典と公表時点を保持する。
+    #[serde(default)]
+    pub review: Option<String>,
+    #[serde(default, deserialize_with = "read_features")]
     pub features: Option<Features>,
     /// モデルA・Bの標準化特徴量ごとの寄与
+    #[serde(default, deserialize_with = "read_contributions")]
     pub contributions: Option<[Features; 2]>,
     pub intercepts: Option<[f64; 2]>,
 }
+/// 旧版で保存した9列の予測・寄与を読み込む。欠けた価格列は受け付けない。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredFeatures {
+    Current(Features),
+    Legacy([f64; PRICE_FEATURES]),
+}
+impl StoredFeatures {
+    fn expand(self) -> Features {
+        match self {
+            Self::Current(x) => x,
+            Self::Legacy(x) => {
+                let mut out = [0.; N_FEATURES];
+                out[..PRICE_FEATURES].copy_from_slice(&x);
+                out
+            }
+        }
+    }
+}
+pub fn read_vector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Features, D::Error> {
+    Ok(StoredFeatures::deserialize(d)?.expand())
+}
+fn read_features<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Features>, D::Error> {
+    Ok(Option::<StoredFeatures>::deserialize(d)?.map(StoredFeatures::expand))
+}
+fn read_contributions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<[Features; 2]>, D::Error> {
+    Ok(Option::<[StoredFeatures; 2]>::deserialize(d)?.map(|a| a.map(StoredFeatures::expand)))
+}
 pub const ABNORMAL: &str = "予測異常";
 pub const EXCLUDED: &str = "見送り";
+pub const VOLATILE: &str = "変動率が上限超過";
 pub const STILL: &str = "変動率が下限未満";
 
 /// 07章の採用条件と並び順。reason に見送り等が入っている行は圏外のままにする。
@@ -32,17 +68,19 @@ pub fn rank(rows: &mut [Prediction], cfg: &Settings) {
     for r in rows.iter_mut() {
         r.rank = None;
         r.net = r.trade - cfg.fee();
-        r.score = 100. * (r.net - cfg.risk * r.sigma * 5f64.sqrt());
+        r.score = 100. * (r.net - cfg.risk_weight() * r.sigma * 5f64.sqrt());
         if r.reason == EXCLUDED {
             continue;
         }
-        let finite = [r.target, r.trade, r.net, r.score]
+        let finite = [r.target, r.trade, r.net, r.score, r.sigma]
             .iter()
             .all(|v| v.is_finite());
         r.reason = if !finite || r.trade < -1. || r.target <= 0. {
             ABNORMAL
         } else if r.sigma < cfg.min_sigma {
             STILL
+        } else if cfg.ranking == Ranking::Separate && r.sigma > cfg.max_sigma {
+            VOLATILE
         } else if r.net <= 0. {
             "費用後が0以下"
         } else if r.score <= 0. {

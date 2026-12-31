@@ -1,6 +1,6 @@
 use crate::{
     data::{plan_range, retryable},
-    primary::{forecast, Forecast, NEEDED},
+    primary::{forecast_with, Forecast, Training, NEEDED},
     App,
 };
 use chrono::{Duration, NaiveDate};
@@ -9,7 +9,7 @@ use serde_json::{json, Value as V};
 use std::path::Path;
 use stockrank_domain::{
     sha256,
-    time::{parse_stamp, precise, Stamp},
+    time::{at, hm, parse_stamp, precise, Stamp},
     Calendar, Context, Error, Result, Settings, Window, ALGORITHM,
 };
 use stockrank_market_data::MarketDataSource;
@@ -218,12 +218,20 @@ impl App {
         }
         if let Some(a) = api {
             self.fetch(a, days[0], t, today + Duration::days(30), p)?;
+            if self.settings.financials {
+                for n in 0..7 {
+                    p.tick("financials", Some(n), Some(7))?;
+                    let d = today - Duration::days(6 - n as i64);
+                    let records = a.financials(d, p)?;
+                    self.save_events(&records, Some(d), false)?;
+                }
+            }
         }
         let window = cal.window(t)?;
         cal.require(days[0], window.eval_day)?;
         p.tick("reconcile", None, None)?;
         let evaluated = self.reconcile()?;
-        let l = self.load_latest(source, &self.settings, days)?;
+        let mut l = self.load_latest(source, &self.settings, days)?;
         if !l.master.contains_key(&t) || !l.bars.contains_key(&t) {
             return Err(Error::fetch(
                 "NOT_READY",
@@ -241,9 +249,38 @@ impl App {
                 format!("{NEEDED}営業日の履歴が必要です（{n}営業日分）"),
             ));
         }
-        let f = forecast(&l.market, NEEDED - 1, &self.settings, p)?;
+        // 取得済みの資料で過去の発表日を復元する。寄り付き後の材料は含めない。
+        let cutoff = self
+            .now()
+            .min(window.entry_at.unwrap_or(window.news_cutoff) - Duration::microseconds(1));
+        let mut cutoffs: Vec<_> = days
+            .iter()
+            .map(|&d| at(d, hm(18, self.settings.minute)))
+            .collect();
+        cutoffs[NEEDED - 1] = cutoff;
+        let book = self.event_book(&cutoffs, self.settings.financials, true, Some(cutoff))?;
+        let events = &book.days[NEEDED - 1];
+        if self.settings.financials && events.last_financial.is_none() {
+            return Err(Error::calc(
+                "NO_FINANCIALS",
+                "決算・業績予想の履歴がありません。財務情報を取得してください",
+            ));
+        }
+        book.annotate(&mut l.market, 0);
+        let f = forecast_with(
+            &l.market,
+            NEEDED - 1,
+            &self.settings,
+            p,
+            events,
+            &mut Training::default(),
+        )?;
+        let mut quality = json!(l.market.quality.last());
+        quality["events"] = events.summary();
+        quality["event_digest"] = json!(book.digest);
+        quality["event_cutoff"] = json!(precise(cutoff));
         let used = self.used(source, &l, days, window.eval_day)?;
-        let mut text = String::new();
+        let mut text = format!("events:{}\n", book.digest);
         for (kind, part) in &used {
             text += &format!("{kind}:{}:{}\n", part.day, part.sha);
         }
@@ -257,12 +294,12 @@ impl App {
             settings: &self.settings,
             window: &window,
             snapshot: Some((snapshot, used)),
-            quality: json!(l.market.quality.last()),
+            quality,
             forecast: &f,
             models: true,
         })?;
         Ok((
-            json!({"status": status, "run_id": id, "day": t, "candidates": f.rows.iter().filter(|r| r.rank.is_some()).count(), "evaluated_runs": evaluated}),
+            json!({"status": status, "run_id": id, "day": t, "candidates": f.rows.iter().filter(|r| r.rank.is_some()).count(), "evaluated_runs": evaluated, "events": events.summary()}),
             Some(id),
         ))
     }

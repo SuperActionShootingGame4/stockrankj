@@ -1,3 +1,4 @@
+use crate::events::DayEvents;
 use std::collections::BTreeMap;
 use stockrank_ai_contract::{Candidate, Context, SCHEMA_VERSION};
 use stockrank_domain::{
@@ -5,7 +6,7 @@ use stockrank_domain::{
     time::{hm, public},
     Error, Prediction, Progress, Result, Settings, Window,
 };
-use stockrank_forecast::{label, ForecastModel, Model};
+use stockrank_forecast::{label, ForecastModel, Model, Moments};
 use stockrank_market_data::{market::HISTORY, Market};
 
 /// 一次予測に必要な営業日数
@@ -17,31 +18,98 @@ pub struct Forecast {
     pub models: [Model; 2],
     pub exclusions: BTreeMap<String, String>,
 }
+/// 同一市場データの学習日ごとの集計。異なる入力版の間では共有しない。
+#[derive(Default)]
+pub(crate) struct Training {
+    days: Vec<Option<[Moments; 2]>>,
+    window: usize,
+}
+
+impl Training {
+    pub fn with_window(window: usize) -> Self {
+        Self {
+            window,
+            ..Self::default()
+        }
+    }
+    fn size(&self) -> usize {
+        if self.window == 0 {
+            TRAIN_DAYS
+        } else {
+            self.window
+        }
+    }
+
+    fn models(
+        &mut self,
+        m: &Market,
+        t: usize,
+        cfg: &Settings,
+        p: &dyn Progress,
+    ) -> Result<[Model; 2]> {
+        self.days.resize_with(m.days.len(), || None);
+        let mut total: [Moments; 2] = Default::default();
+        let mut days = [0; 2];
+        let window = self.size();
+        for i in t - 4 - window..=t - 5 {
+            if self.days[i].is_none() {
+                p.tick(
+                    "train",
+                    Some((i + 4 + window - t) as u64),
+                    Some(window as u64),
+                )?;
+                let mut one: [Moments; 2] = Default::default();
+                for (code, (x, _)) in &m.samples[i] {
+                    let bars = &m.bars[code][i..=i + 5];
+                    for (j, stats) in one.iter_mut().enumerate() {
+                        if let Some(y) = label(bars, j == 1) {
+                            stats.add(x, y);
+                        }
+                    }
+                }
+                self.days[i] = Some(one);
+            }
+            for (j, stats) in self.days[i].as_ref().unwrap().iter().enumerate() {
+                days[j] += usize::from(stats.count() > 0);
+                total[j].merge(stats);
+            }
+        }
+        Ok([
+            total[0].train(days[0], cfg.financials)?,
+            total[1].train(days[1], cfg.financials)?,
+        ])
+    }
+}
+
 /// 営業日番号tの時点で確定している値だけを使い、学習から順位付けまでを行う。
 pub fn forecast(m: &Market, t: usize, cfg: &Settings, p: &dyn Progress) -> Result<Forecast> {
-    if t + 1 < NEEDED {
+    forecast_with(
+        m,
+        t,
+        cfg,
+        p,
+        &DayEvents::default(),
+        &mut Training::default(),
+    )
+}
+
+pub(crate) fn forecast_with(
+    m: &Market,
+    t: usize,
+    cfg: &Settings,
+    p: &dyn Progress,
+    events: &DayEvents,
+    training: &mut Training,
+) -> Result<Forecast> {
+    let needed = training.size() + NEEDED - TRAIN_DAYS;
+    if t + 1 < needed {
         return Err(Error::calc(
             "HISTORY",
-            format!("{NEEDED}営業日の履歴が必要です（{}日）", t + 1),
+            format!("{needed}営業日の履歴が必要です（{}日）", t + 1),
         ));
     }
-    m.require(t + 1 - NEEDED, t)?;
-    let fit = |trade: bool| {
-        p.tick("train", Some(u64::from(trade)), Some(2))?;
-        let mut data = Vec::new();
-        let mut days = 0;
-        for i in t - 4 - TRAIN_DAYS..=t - 5 {
-            let start = data.len();
-            for (code, (x, _)) in &m.samples[i] {
-                if let Some(y) = label(&m.bars[code][i..=i + 5], trade) {
-                    data.push((*x, y));
-                }
-            }
-            days += usize::from(data.len() > start);
-        }
-        Model::train(&data, days)
-    };
-    let models = [fit(false)?, fit(true)?];
+    m.require(t + 1 - needed, t)?;
+    let models = training.models(m, t, cfg, p)?;
     p.tick("predict", None, None)?;
     let valid = |b: &Vec<_>| {
         b[t + 1 - HISTORY..=t]
@@ -57,11 +125,20 @@ pub fn forecast(m: &Market, t: usize, cfg: &Settings, p: &dyn Progress) -> Resul
         ));
     }
     let mut rows = Vec::new();
+    let mut exclusions = m.exclusions(t, cfg);
     for (code, (x, median)) in &m.samples[t] {
+        if events.arranged.contains(code.as_ref()) {
+            exclusions.insert(code.to_string(), "整理銘柄".into());
+            continue;
+        }
+        let mut features = *x;
+        if !cfg.financials {
+            features[stockrank_domain::PRICE_FEATURES..].fill(0.);
+        }
         let v = &m.master[t][code];
         let close = m.bars[code][t].c;
-        let (a, ca) = models[0].predict(x);
-        let (b, cb) = models[1].predict(x);
+        let (a, ca) = models[0].predict(&features);
+        let (b, cb) = models[1].predict(&features);
         rows.push(Prediction {
             code: code.to_string(),
             name: v.name.clone(),
@@ -73,7 +150,8 @@ pub fn forecast(m: &Market, t: usize, cfg: &Settings, p: &dyn Progress) -> Resul
             sigma: x[5],
             median: *median,
             source: "base".into(),
-            features: Some(*x),
+            features: Some(features),
+            review: events.review.get(code.as_ref()).cloned(),
             contributions: Some([ca, cb]),
             intercepts: Some([models[0].intercept, models[1].intercept]),
             ..Default::default()
@@ -86,7 +164,7 @@ pub fn forecast(m: &Market, t: usize, cfg: &Settings, p: &dyn Progress) -> Resul
     Ok(Forecast {
         rows,
         models,
-        exclusions: m.exclusions(t, cfg),
+        exclusions,
     })
 }
 /// 公開する依頼。順位の先頭から最大30件。発行できない場合は理由を返す。
@@ -133,7 +211,7 @@ pub fn context(
         entry_at: public(entry),
         target_at: public(target),
         fee_bp: i64::from(cfg.fee_bp),
-        risk_weight: cfg.risk,
+        risk_weight: cfg.risk_weight(),
         candidates,
     };
     let v = serde_json::to_value(&cx).map_err(|e| Error::input("NO_REQUEST", e.to_string()))?;

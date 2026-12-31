@@ -230,6 +230,14 @@ fn fields(row: &V, names: &str, path: &str) -> Result<Vec<String>> {
 }
 
 impl MarketDataSource for JQuants {
+    fn financials(
+        &mut self,
+        day: NaiveDate,
+        p: &dyn Progress,
+    ) -> Result<Vec<crate::events::Event>> {
+        let rows = self.all("/fins/summary", &[("date", &day.to_string())], p)?;
+        crate::events::from_api(rows, day)
+    }
     fn calendar(&mut self, from: NaiveDate, to: NaiveDate) -> Result<Vec<DayPart>> {
         let path = "/markets/calendar";
         let (a, b) = (from.to_string(), to.to_string());

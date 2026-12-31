@@ -59,10 +59,20 @@ impl Outcome {
 pub type Outcomes = BTreeMap<String, Outcome>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Seen {
+pub(crate) enum Seen {
     Unknown,
     Delisted,
     Bar(Bar),
+}
+pub(crate) fn seen(m: &Market, i: usize, code: &str) -> Seen {
+    if m.quality.get(i).is_none_or(|q| q.error.is_some()) {
+        return Seen::Unknown;
+    }
+    match m.bars.get(code).map(|b| b[i]) {
+        Some(b) if b.valid() || b.no_trade() => Seen::Bar(b),
+        _ if !m.master[i].contains_key(code) => Seen::Delisted,
+        _ => Seen::Unknown,
+    }
 }
 /// 基準日 t の銘柄を実績と照合する。today は「評価日が来たか」の判定にだけ使う。
 pub fn evaluate(
@@ -76,16 +86,8 @@ pub fn evaluate(
     rows.iter()
         .map(|r| {
             let see = |i: usize| -> Seen {
-                let Some(q) = m.quality.get(t + i).filter(|q| q.error.is_none()) else {
-                    return Seen::Unknown;
-                };
-                debug_assert_eq!(q.day, days[i].to_string());
-                let bar = m.bars.get(r.code.as_str()).map(|b| b[t + i]);
-                match bar {
-                    Some(b) if b.valid() || b.no_trade() => Seen::Bar(b),
-                    _ if !m.master[t + i].contains_key(r.code.as_str()) => Seen::Delisted,
-                    _ => Seen::Unknown,
-                }
+                debug_assert!(m.days.get(t + i).is_none_or(|d| *d == days[i]));
+                seen(m, t + i, &r.code)
             };
             (r.code.clone(), one(see, days, today, fee))
         })
@@ -159,6 +161,12 @@ pub fn metrics(rows: &[Prediction], out: &Outcomes, universe: &[String], k: usiz
                 .map(|v| (r.trade > 0.) == (v + r.trade - r.net > 0.))
         })
         .collect();
+    let trade_mean = |f: &dyn Fn(&Prediction, f64) -> f64| {
+        mean(
+            top.iter()
+                .filter_map(|r| get(&r.code).trade.map(|v| f(r, v))),
+        )
+    };
     let worst = top
         .iter()
         .filter_map(|r| get(&r.code).trade.map(|v| (v, &r.code)))
@@ -169,6 +177,10 @@ pub fn metrics(rows: &[Prediction], out: &Outcomes, universe: &[String], k: usiz
         "win_rate": mean(trades.iter().map(|v| f64::from(u8::from(*v > 0.)))),
         "mean": avg, "benchmark": base, "difference": avg.zip(base).map(|(a, b)| a - b),
         "states": states, "price_evaluated": top.iter().filter(|r| get(&r.code).price.is_some()).count(),
+        "predicted_net": trade_mean(&|r,_|r.net),
+        "trade_mae": trade_mean(&|r,v|(r.net-v).abs()),
+        "naive_trade_mae": trade_mean(&|r,v|(v + (r.trade-r.net)).abs()),
+        "trade_bias": trade_mean(&|r,v|r.net-v),
         "mape": error(&|r| r.target), "naive_mape": error(&|r| r.close),
         "direction_hits": direction.iter().filter(|v| **v).count(), "direction_count": direction.len(),
         "worst": worst.map(|w| w.0), "worst_code": worst.map(|w| w.1),
@@ -183,13 +195,13 @@ pub fn summarize(days: &[V]) -> V {
     };
     let sum = |k: &str| days.iter().filter_map(|d| d[k].as_u64()).sum::<u64>();
     // 銘柄件数で重み付けし、日によって件数が違っても誤差の平均を保つ。
-    let weighted = |k: &str| {
-        let n = sum("price_evaluated");
+    let weighted = |k: &str, count: &str| {
+        let n = sum(count);
         let s: f64 = days
             .iter()
-            .filter_map(|d| Some(d[k].as_f64()? * d["price_evaluated"].as_f64()?))
+            .filter_map(|d| Some(d[k].as_f64()? * d[count].as_f64()?))
             .sum();
-        (n > 0).then_some(s / n as f64)
+        (n > 0).then(|| s / n as f64)
     };
     let mut states: BTreeMap<String, u64> = BTreeMap::new();
     for (k, n) in days
@@ -208,7 +220,15 @@ pub fn summarize(days: &[V]) -> V {
         "worst_day": f("mean").into_iter().reduce(f64::min), "worst": f("worst").into_iter().reduce(f64::min),
         "empty_days": days.iter().filter(|d| d["count"] == 0).count(),
         "difference": mean(f("difference")), "difference_days": f("difference").len(),
-        "mape": weighted("mape"), "naive_mape": weighted("naive_mape"),
+        "predicted_net": mean(f("predicted_net")), "trade_bias": mean(f("trade_bias")),
+        "trade_mae": weighted("trade_mae","evaluated"), "naive_trade_mae": weighted("naive_trade_mae","evaluated"),
+        "benchmark": mean(f("benchmark")), "risk_benchmark":mean(f("risk_benchmark")),
+        "risk_difference":mean(f("risk_difference")), "risk_difference_days": f("risk_difference").len(),
+        "low_volatility":mean(f("low_volatility")), "vs_low_volatility":mean(f("vs_low_volatility")),
+        "rank_ic":mean(f("rank_ic")), "rank_ic_days": f("rank_ic").len(),
+        "rank_ic_rows":sum("rank_ic_rows"), "review_count":sum("review_count"),
+        "arranged_excluded":sum("arranged_excluded"), "event_rows":sum("event_rows"),
+        "mape": weighted("mape","price_evaluated"), "naive_mape": weighted("naive_mape","price_evaluated"),
         "direction": (hits > 0).then(|| sum("direction_hits") as f64 / hits as f64), "states": states,
     })
 }

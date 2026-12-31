@@ -1,97 +1,191 @@
 use crate::{
-    data::Loaded,
-    outcome::{evaluate, metrics, six_days, summarize},
-    primary::{forecast, NEEDED},
+    events::DayEvents,
+    outcome::{evaluate, six_days},
+    plan::Plan,
+    portfolio::{simulate, Orders},
+    primary::{forecast_with, Training},
+    validation::{comparisons, measure, period},
     App,
 };
 use chrono::NaiveDate;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::{json, Value as V};
 use stockrank_domain::{
-    time::{at, hm, precise},
-    Context, Error, Result,
+    sha256,
+    time::{at, hm, parse_stamp, precise, Stamp},
+    Calendar, Error, Kind, Ranking, Result, Settings,
 };
+use stockrank_market_data::Market;
 use stockrank_store::{sql, Parts};
 
-#[derive(Clone, Debug, Default)]
-pub struct BacktestOptions {
-    pub from: String,
-    pub to: String,
-    pub top: usize,
-    pub fee_bp: Option<u32>,
-    /// 日次変動率の下限。省略時は設定値
-    pub min_sigma: Option<f64>,
-    /// 条件を選ぶ期間の最終基準日。以後5営業日を空けて評価期間とする。
-    pub select_until: Option<String>,
+fn method(cfg: &Settings) -> &'static str {
+    match (cfg.ranking, cfg.financials) {
+        (Ranking::Legacy, false) => "legacy",
+        (Ranking::Separate, false) => "separate",
+        (Ranking::Legacy, true) => "legacy_financials",
+        (Ranking::Separate, true) => "separate_financials",
+    }
+}
+fn variants(plan: &Plan, available: bool) -> Vec<Settings> {
+    if !plan.opt.compare {
+        return vec![plan.cfg.clone()];
+    }
+    let mut v = Vec::new();
+    for financials in [false, true] {
+        if financials && !available {
+            continue;
+        }
+        for ranking in [Ranking::Legacy, Ranking::Separate] {
+            v.push(Settings {
+                ranking,
+                financials,
+                ..plan.cfg.clone()
+            });
+        }
+    }
+    v
+}
+
+struct TestDay<'a> {
+    market: &'a Market,
+    index: usize,
+    actual: &'a Market,
+    actual_index: usize,
+    calendar: &'a Calendar,
+    events: &'a DayEvents,
 }
 impl App {
-    /// 検証できる最初と最後の基準日。
-    pub fn backtest_range(&self) -> Result<Option<(NaiveDate, NaiveDate)>> {
-        let source = &self.settings.source;
-        let bars = self.store.parts(source, "bars", None)?;
-        let (Some(first), Some(last)) = (bars.keys().next(), bars.keys().next_back()) else {
-            return Ok(None);
-        };
-        let days: Vec<_> = self
-            .store
-            .calendar(source)?
-            .business()
-            .into_iter()
-            .filter(|d| d >= first && d <= last)
+    fn test_day(
+        &self,
+        input: TestDay<'_>,
+        plan: &Plan,
+        methods: &[Settings],
+        training: &mut Training,
+    ) -> Result<(V, Orders)> {
+        let TestDay {
+            market,
+            index,
+            actual,
+            actual_index,
+            calendar,
+            events,
+        } = input;
+        let t = market.days[index];
+        let opt = &plan.opt;
+        // 比較対象も含めて、全方式の順位を先に固定する。売買実績はその後に照合。
+        let forecasts: Vec<_> = methods
+            .iter()
+            .map(|cfg| forecast_with(market, index, cfg, self.progress.as_ref(), events, training))
+            .collect::<Result<_>>()?;
+        let source = methods
+            .iter()
+            .position(|cfg| method(cfg) == method(&plan.cfg))
+            .ok_or_else(|| Error::calc("METHOD", "検証方式がありません"))?;
+        let f = &forecasts[source];
+        let orders: Orders = f
+            .rows
+            .iter()
+            .filter(|r| r.rank.is_some())
+            .take(opt.top)
+            .map(|r| (r.code.clone(), r.close))
             .collect();
-        Ok((days.len() >= NEEDED + 5).then(|| (days[NEEDED - 1], days[days.len() - 6])))
+        let out = evaluate(
+            &f.rows,
+            actual,
+            actual_index,
+            &six_days(calendar, t)?,
+            self.now().date_naive(),
+            plan.cfg.fee(),
+        );
+        let top: Vec<_> = f
+            .rows
+            .iter()
+            .filter(|r| r.rank.is_some())
+            .take(opt.top)
+            .map(|r| {
+                json!({"code":r.code,"name":r.name,"rank":r.rank,"score":r.score,"net":r.net,
+                "target":r.target,"review":r.review,"sigma":r.sigma,"outcome":out.get(&r.code)})
+            })
+            .collect();
+        let mut comparison = json!({});
+        for (cfg, forecast) in methods.iter().zip(&forecasts) {
+            comparison[method(cfg)] = measure(forecast, &out, cfg, opt.top);
+        }
+        let mut day = json!({"day":t,"status":"ok","training_rows":[f.models[0].rows,f.models[1].rows],
+            "metrics":comparison[method(&plan.cfg)],"top":top,"events":events.summary()});
+        if opt.compare {
+            day["comparison"] = comparison;
+        }
+        Ok((day, orders))
     }
-    /// 各基準日の時点に戻って学習と推論をやり直す。実運用の版と交換先には触れない。
-    pub fn backtest(&self, opt: &BacktestOptions) -> Result<V> {
-        self.live_only()?;
-        if opt.top == 0 {
-            return Err(Error::input("TOP", "上位件数は正の整数です"));
-        }
-        let mut cfg = self.settings.clone();
-        if let Some(f) = opt.fee_bp {
-            cfg.fee_bp = f;
-        }
-        if let Some(v) = opt.min_sigma {
-            cfg.min_sigma = v;
-        }
-        cfg.validate()?;
-        let day = |s: &str| s.parse::<NaiveDate>().or_input("日付");
-        let (from, to) = (day(&opt.from)?, day(&opt.to)?);
-        let split = opt.select_until.as_deref().map(day).transpose()?;
-        let (first, last) = self.backtest_range()?.ok_or_else(|| {
-            Error::calc(
-                "HISTORY",
-                format!("過去検証には{}営業日の履歴が必要です", NEEDED + 5),
-            )
-        })?;
-        if from > to || from < first || to > last {
-            return Err(Error::input(
-                "RANGE",
-                format!("検証できる基準日は{first}から{last}までです"),
-            ));
-        }
-        let source = cfg.source.clone();
-        let cal = self.store.calendar(&source)?;
+
+    /// 各日の学習はt−5まで。別の入力版には学習日の集計を流用しない。
+    pub(crate) fn execute_plan(&self, id: i64, plan: Plan) -> Result<V> {
+        let opt = &plan.opt;
+        let cfg = &plan.cfg;
+        let source = &cfg.source;
+        let cal = self.store.calendar(source)?;
         let all = cal.business();
-        let a = all.partition_point(|d| *d < from);
-        let b = all.partition_point(|d| *d <= to);
+        let a = all.partition_point(|d| *d < plan.from);
+        let b = all.partition_point(|d| *d <= plan.to);
         if a == b {
             return Err(Error::input("RANGE", "期間内に営業日がありません"));
         }
-        cal.require(all[a + 1 - NEEDED], all[b + 4])?;
-        let days = &all[a + 1 - NEEDED..b + 5];
-        let base = self.load_latest(&source, &cfg, days)?;
-        let mut old: Option<Loaded> = None;
-        let mut rows = Vec::new();
+        let start = a + 1 - plan.needed();
+        cal.require(all[start], all[b + 4])?;
+        let days = &all[start..b + 5];
+        let eval_at = all[a..b].partition_point(|d| *d < plan.eval_from);
+        let selection_end = plan.split.map(|s| all[a..b].partition_point(|d| *d <= s));
+        if eval_at >= b - a || selection_end.is_some_and(|n| n == 0 || n + 5 != eval_at) {
+            return Err(Error::input(
+                "SPLIT",
+                "営業日が変わったため期間分割を確認してください",
+            ));
+        }
+        let cutoffs: Vec<_> = all[start..b]
+            .iter()
+            .map(|&t| self.known_at(t, cfg))
+            .collect::<Result<_>>()?;
+        if cutoffs.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(Error::input(
+                "CUTOFF",
+                "基準日の確定時刻が時系列順ではありません",
+            ));
+        }
+        let book = self.event_book(
+            &cutoffs,
+            cfg.financials || opt.compare,
+            opt.reconstruct_events,
+            None,
+        )?;
+        let end = &book.days[b - 1 - start];
+        let available = end.last_financial.is_some();
+        if cfg.financials && !available {
+            return Err(Error::calc("NO_FINANCIALS","検証時点で使用できる決算・業績予想がありません。後日取得の開示は復元を指定してください"));
+        }
+        let methods = variants(&plan, available);
+        let names: Vec<_> = methods.iter().map(method).collect();
+        let mut base = self.load_latest(source, cfg, days)?;
+        book.annotate(&mut base.market, 0);
+        let mut versions = String::new();
+        for (kind, part) in self.used(source, &base, days, all[b + 4])? {
+            versions += &format!("{kind}:{}:{}\n", part.day, part.sha);
+        }
+        let mut cache = Training::with_window(plan.window);
+        let mut rows = Vec::with_capacity(b - a);
+        let mut orders = Vec::with_capacity(b - a);
         let mut later = 0;
+        let mut later_events = 0;
         for i in a..b {
             self.progress
                 .tick("backtest", Some((i - a) as u64), Some((b - a) as u64))?;
             let t = all[i];
-            let window = &all[i + 1 - NEEDED..=i];
-            let as_of = self.known_at(t)?;
-            let master = self.store.parts(&source, "master", Some(&as_of))?;
-            let bars = self.store.parts(&source, "bars", Some(&as_of))?;
+            let idx = i - start;
+            let left = i + 1 - plan.needed();
+            let window = &all[left..=i];
+            let as_of = precise(cutoffs[idx]);
+            let master = self.store.parts(source, "master", Some(&as_of))?;
+            let bars = self.store.parts(source, "bars", Some(&as_of))?;
             let retro = window
                 .iter()
                 .filter(|d| {
@@ -101,109 +195,109 @@ impl App {
                 })
                 .count();
             later += usize::from(retro > 0);
+            let events = &book.days[idx];
+            later_events += usize::from(events.reconstructed);
             let same = |x: &Parts, y: &Parts| {
                 window
                     .iter()
                     .all(|d| x.get(d).map(|p| p.import_id) == y.get(d).map(|p| p.import_id))
             };
             let latest = same(&master, &base.master) && same(&bars, &base.bars);
-            // 当時の版が最新版と異なる場合だけ、その版で読み直す。
-            let (m, idx) = if latest {
-                (&base.market, base.market.index(t))
+            versions += &format!("{as_of}:{retro}\n");
+            let mut old;
+            let mut other = Training::with_window(plan.window);
+            let (market, index, training) = if latest {
+                (&base.market, idx, &mut cache)
             } else {
-                old = Some(self.load(&source, &cfg, window, master, bars)?);
-                (&old.as_ref().unwrap().market, Some(NEEDED - 1))
-            };
-            let idx = idx.ok_or_else(|| Error::calc("RANGE", "基準日を特定できません"))?;
-            match forecast(m, idx, &cfg, self.progress.as_ref()) {
-                Ok(f) => {
-                    let six = six_days(&cal, t)?;
-                    let k = base.market.index(t).unwrap_or(0);
-                    let out = evaluate(
-                        &f.rows,
-                        &base.market,
-                        k,
-                        &six,
-                        self.now().date_naive(),
-                        cfg.fee(),
-                    );
-                    let universe: Vec<_> = f.rows.iter().map(|r| r.code.clone()).collect();
-                    let top: Vec<_> = f
-                        .rows
-                        .iter()
-                        .filter(|r| r.rank.is_some())
-                        .take(opt.top)
-                        .map(|r| json!({"code": r.code, "name": r.name, "rank": r.rank, "score": r.score, "net": r.net,
-                            "target": r.target, "outcome": out.get(&r.code)}))
-                        .collect();
-                    rows.push(json!({"day": t, "status": "ok", "training_rows": [f.models[0].rows, f.models[1].rows],
-                        "retro_days": retro, "metrics": metrics(&f.rows, &out, &universe, opt.top), "top": top}));
+                for d in window {
+                    versions += &stockrank_store::day_version(master.get(d), bars.get(d));
                 }
-                Err(e) if e.kind == stockrank_domain::Kind::Cancelled => return Err(e),
-                Err(e) => rows.push(
-                    json!({"day": t, "status": "計算不能", "code": e.code, "message": e.message}),
+                old = self.load(source, cfg, window, master, bars)?;
+                book.annotate(&mut old.market, left - start);
+                (&old.market, plan.needed() - 1, &mut other)
+            };
+            let input = TestDay {
+                market,
+                index,
+                actual: &base.market,
+                actual_index: idx,
+                calendar: &cal,
+                events,
+            };
+            let (mut day, order) = match self.test_day(input, &plan, &methods, training) {
+                Ok(r) => r,
+                Err(e) if e.kind == Kind::Cancelled => return Err(e),
+                Err(e) => (
+                    json!({"day":t,"status":"計算不能","code":e.code,"message":e.message}),
+                    Vec::new(),
                 ),
+            };
+            day["retro_days"] = json!(retro);
+            day["cutoff"] = json!(as_of);
+            day["period"] = json!(match plan.split {
+                Some(s) if t <= s => "条件選択",
+                Some(_) if t < plan.eval_from => "空白",
+                Some(_) => "評価",
+                None => "全期間",
+            });
+            rows.push(day);
+            orders.push(order);
+        }
+        let mut params = plan.params();
+        params["observed_until"] = json!(all[b + 4]);
+        params["market_digest"] = json!(sha256(versions.as_bytes()));
+        params["event_digest"] = json!(book.digest);
+        let stats = |v: &[V]| period(v, |r| &r["metrics"]);
+        let mut body = json!({"params":params,"summary":stats(&rows),
+            "computed":rows.iter().filter(|r|r["status"]=="ok").count(),
+            "later_version_days":later,"later_event_days":later_events,"events":end.summary(),
+            "note":"後日取得した入力は当時の配信内容を完全には再現できません。指定履歴は登録分のみです。"});
+        if let Some(n) = selection_end {
+            body["selection_period"] = stats(&rows[..n]);
+            body["evaluation_period"] = stats(&rows[eval_at..]);
+        }
+        if opt.compare {
+            body["comparison"] = comparisons(&rows, &names);
+            if selection_end.is_some() {
+                body["evaluation_comparison"] = comparisons(&rows[eval_at..], &names);
             }
         }
-        drop(old);
-        let pick = |f: &dyn Fn(NaiveDate) -> bool| {
-            let v: Vec<_> = rows
-                .iter()
-                .filter(|r| {
-                    r["day"]
-                        .as_str()
-                        .and_then(|d| d.parse().ok())
-                        .is_some_and(f)
-                })
-                .filter_map(|r| r.get("metrics").cloned())
-                .collect();
-            summarize(&v)
-        };
-        let gap = split.map(|s| cal.after(s, 5)).transpose()?;
-        let params = json!({"from": from, "to": to, "top": opt.top, "select_until": split, "source": source,
-            "conditions": cfg.fingerprint()});
-        let explored: bool = self
-            .store
-            .db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM backtests WHERE json_extract(params,'$.to')>=?1 AND json_extract(params,'$.from')<=?2
-                 AND json_extract(params,'$.conditions')<>?3)",
-                params![gap.unwrap_or(from).to_string(), to.to_string(), cfg.fingerprint()],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        let mut body = json!({
-            "params": params, "days": rows, "computed": rows.iter().filter(|r| r["status"] == "ok").count(),
-            "later_version_days": later, "exploratory": explored, "summary": pick(&|_| true),
-            "note": "後から取得したデータを使った日は、当時の配信内容を完全には再現できません",
-        });
-        if let (Some(s), Some(g)) = (split, gap) {
-            body["selection_period"] = pick(&|d| d <= s);
-            body["evaluation_period"] = pick(&|d| d > g);
+        if let Some(portfolio) = &opt.portfolio {
+            let run = |offset| {
+                simulate(
+                    &base.market,
+                    a - start + offset,
+                    &orders[offset..],
+                    opt.top,
+                    cfg.fee(),
+                    portfolio,
+                )
+            };
+            body["portfolio"] = run(0);
+            if selection_end.is_some() {
+                body["evaluation_portfolio"] = run(eval_at);
+            }
         }
-        let tx = self.write()?;
-        tx.execute(
-            "INSERT INTO backtests(at,params,body) VALUES(?,?,?)",
-            params![precise(self.now()), params.to_string(), body.to_string()],
-        )
-        .map_err(sql)?;
-        body["id"] = json!(tx.last_insert_rowid());
-        tx.commit().map_err(sql)?;
-        Ok(body)
+        body["days"] = V::Array(rows);
+        self.progress.tick("save", None, None)?;
+        self.finish_plan(id, &plan, body)
     }
-    /// 当時の一次確定時刻。実行していない日は設定した定時。
-    fn known_at(&self, t: NaiveDate) -> Result<String> {
+
+    /// 実行済みなら当日の最初の確定時刻。未実行なら固定された定時。
+    fn known_at(&self, t: NaiveDate, cfg: &Settings) -> Result<Stamp> {
         let at_run: Option<String> = self
             .store
             .db
             .query_row(
-                "SELECT min(decided_at) FROM run_history WHERE mode='live' AND day=?",
-                [t.to_string()],
+                "SELECT min(h.decided_at) FROM run_history h JOIN runs r ON r.run_id=h.new_run
+             WHERE h.mode='live' AND h.day=? AND r.source=?",
+                params![t.to_string(), cfg.source],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(sql)?
-            .flatten();
-        Ok(at_run.unwrap_or_else(|| precise(at(t, hm(18, self.settings.minute)))))
+            .map_err(sql)?;
+        at_run
+            .as_deref()
+            .map(parse_stamp)
+            .unwrap_or_else(|| Ok(at(t, hm(18, cfg.minute))))
     }
 }
