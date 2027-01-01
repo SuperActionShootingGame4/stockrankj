@@ -28,13 +28,20 @@ Rectangle {
             let hi = Math.max(root.target, ...ok.map(v => v.h)), lo = Math.min(root.target, ...ok.map(v => v.l))
             const pad = (hi - lo || hi * 0.01) * 0.06
             hi += pad; lo -= pad
-            const right = 78, w = (width - right) / (c.length + 6), y = v => (hi - v) / (hi - lo) * height
+            const right = 78, bottom = height - 20, w = (width - right) / (c.length + 6), y = v => (hi - v) / (hi - lo) * bottom
             g.font = "12px sans-serif"
             g.fillStyle = g.strokeStyle = palette.text
             for (let i = 0; i <= 4; i++) {
                 const v = lo + (hi - lo) * i / 4
                 g.globalAlpha = 0.15; g.beginPath(); g.moveTo(0, y(v)); g.lineTo(width - right, y(v)); g.stroke()
-                g.globalAlpha = 1; g.fillText(root.app.yen(Math.round(v)), width - right + 6, Math.min(height - 2, Math.max(11, y(v) + 4)))
+                g.globalAlpha = 1; g.fillText(root.app.yen(Math.round(v)), width - right + 6, Math.min(bottom, Math.max(11, y(v) + 4)))
+            }
+            // 横軸の日付。最新日から、文字が重ならない間隔でさかのぼる。年は下の期間に出す。
+            g.textAlign = "center"
+            for (let i = c.length - 1, step = Math.max(1, Math.ceil(48 / w)); i >= 0; i -= step) {
+                const x = (i + 0.5) * w
+                g.globalAlpha = 0.15; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, bottom + 4); g.stroke()
+                g.globalAlpha = 1; g.fillText(c[i].day.substring(5).replace("-", "/"), Math.max(18, x), height - 3)
             }
             c.forEach((v, i) => {
                 if (v.o === null) return
