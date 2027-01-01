@@ -13,6 +13,8 @@ import json
 import math
 import os
 import re
+import sqlite3
+import statistics
 import sys
 import tempfile
 import time
@@ -107,6 +109,9 @@ def is_business(day: date, holidays: set[date]) -> bool:
     """東証の休業日は土日・祝日・12月31日〜1月3日。"""
     if day.year > max(holidays).year:
         raise Stop(f"{day.year}年の祝日がまだ公表されていません")
+    # 2020年10月1日はシステム障害で終日売買停止
+    if day == date(2020, 10, 1):
+        return False
     year_end = (day.month, day.day) in ((12, 31), (1, 1), (1, 2), (1, 3))
     return day.weekday() < 5 and day not in holidays and not year_end
 
@@ -259,6 +264,40 @@ def fetch_all(codes: list[str], cache: Path, start: date, target: date, delay: f
             time.sleep(delay)
 
 
+# ---- 既存の株価DB ----
+
+
+class PriceDb:
+    """調整前の株価と分割比を持つSQLite。読み取り専用で開く。
+
+    stock_prices(ticker, date, raw_open, raw_high, raw_low, raw_close, raw_volume, split)
+    """
+
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+    def last_days(self, codes: list[str]) -> dict[str, str]:
+        """調整前の株価がある銘柄と、その最終日。"""
+        sql = "SELECT max(date) FROM stock_prices WHERE ticker=? AND raw_close IS NOT NULL"
+        found = {c: self.db.execute(sql, (c[:4],)).fetchone()[0] for c in codes}
+        return {c: d for c, d in found.items() if d}
+
+    def rows(self, code: str, start: date) -> list[list]:
+        """fetch_rows と同じ、分割調整済みの行にそろえる。"""
+        found = self.db.execute(
+            "SELECT date,raw_open,raw_high,raw_low,raw_close,raw_volume,split FROM stock_prices"
+            " WHERE ticker=? AND date>=? AND raw_close IS NOT NULL ORDER BY date DESC",
+            (code[:4], start.isoformat()),
+        )
+        out = []
+        scale = 1.0  # この日より後の分割比の積
+        for day, *prices, volume, split in found:
+            adjusted = [None if v is None else v / scale for v in prices]
+            out.append([day, *adjusted, None if volume is None else volume * scale, split or 0.0])
+            scale *= split or 1.0
+        return out[::-1]
+
+
 # ---- 書き出し ----
 
 
@@ -377,17 +416,30 @@ def run(args: argparse.Namespace) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     holidays = parse_holidays(download(HOLIDAYS))
     target = last_target(datetime.now(JST), holidays)
-    start = (target - timedelta(days=args.days)).replace(day=1)
     listing = fetch_list()
     if args.codes:
         wanted = [c if len(c) == 5 else c + "0" for c in args.codes.split(",")]
         if unknown := [c for c in wanted if c not in listing]:
             raise Stop(f"銘柄一覧にありません: {', '.join(unknown)}")
         listing = {c: listing[c] for c in wanted}
+    db = PriceDb(args.db.expanduser()) if args.db else None
+    stored = db.last_days(list(listing)) if db else {}
+    if db:
+        if not stored:
+            raise Stop("株価DBに対象銘柄の調整前の株価がありません")
+        # 更新途中のDBで一部の銘柄だけの日を書き出さないよう、最も多い最終日に合わせる
+        last = date.fromisoformat(statistics.mode(stored.values()))
+        if last < target:
+            say(f"株価DBは{last}までです（直近の営業日は{target}）")
+            target = last
+        say(f"株価DB: {len(stored)}銘柄を使用。DBにない銘柄はYahooから取得します")
+    start = (target - timedelta(days=args.days)).replace(day=1)
     say(f"期間: {start}〜{target}、銘柄: {len(listing)}件")
-    fetch_all(list(listing), cache, start, target, args.delay)
+    fetch_all([c for c in listing if c not in stored], cache, start, target, args.delay)
 
     def load(code: str) -> list[list]:
+        if db and code in stored:
+            return db.rows(code, start)
         path = cache / f"{code}.json"
         if not path.exists():
             return []
@@ -413,12 +465,13 @@ def main() -> int:
     p.add_argument("--days", type=int, default=730, help="さかのぼる日数（初期値730）")
     p.add_argument("--delay", type=float, default=5, help="取得間隔の秒数（1以上、初期値5）")
     p.add_argument("--codes", help="試用する銘柄。例 7203,9432。本番とは別の --out を使う")
+    p.add_argument("--db", type=Path, help="Yahooの代わりに使う株価DB（SQLite、調整前の raw_* 列が必要）")
     args = p.parse_args()
     if args.delay < 1 or args.days < 1:
         p.error("--delay と --days は1以上です")
     try:
         run(args)
-    except (Stop, OSError) as e:
+    except (Stop, OSError, sqlite3.Error) as e:
         say(f"中止: {e}")
         return 1
     except KeyboardInterrupt:

@@ -1,6 +1,7 @@
 """架空データによる単体テスト。通信しない。"""
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -19,6 +20,7 @@ def row(day, price, volume=100.0, split=0.0):
 class Calendar(unittest.TestCase):
     def test_year_end_weekends_and_holidays_are_closed(self):
         closed = ["2026-11-23", "2026-12-05", "2026-12-31", "2027-01-01", "2027-01-11"]
+        closed.append("2020-10-01")
         for d in closed:
             self.assertFalse(y.is_business(date.fromisoformat(d), HOLIDAYS), d)
         for d in ["2026-12-30", "2027-01-04"]:
@@ -105,6 +107,47 @@ class Bars(unittest.TestCase):
         self.assertIsNone(fill(10.5, at.replace(day=3)))
         self.assertIsNone(fill(12.0, at))
         self.assertIsNone(fill(None, at))
+
+
+class Database(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "株価 1.db"
+        db = sqlite3.connect(self.path)
+        db.execute(
+            "CREATE TABLE stock_prices(ticker,date,raw_open,raw_high,raw_low,raw_close,raw_volume,split)"
+        )
+        rows = [
+            ("1001", "2026-11-30", *[590.0] * 4, 100, 0.0),
+            ("1001", "2026-12-01", *[600.0] * 4, 100, 0.0),
+            ("1001", "2026-12-02", *[202.0] * 4, 300, 3.0),
+            ("1001", "2026-12-03", *[102.0] * 4, 600, 2.0),
+            ("1002", "2026-12-03", *[None] * 6),
+        ]
+        db.executemany("INSERT INTO stock_prices VALUES(?,?,?,?,?,?,?,?)", rows)
+        db.commit()
+        db.close()
+        self.db = y.PriceDb(self.path)
+        self.addCleanup(self.db.db.close)
+
+    def test_raw_prices_survive_the_round_trip(self):
+        got = y.to_bars(self.db.rows("10010", date(2026, 12, 1)))
+        self.assertEqual(list(got), ["2026-12-01", "2026-12-02", "2026-12-03"])
+        self.assertEqual(got["2026-12-01"][3:], ["600", "100", "60000", "1"])
+        self.assertEqual(got["2026-12-02"][3:], ["202", "300", "60600", repr(1 / 3)])
+        self.assertEqual(got["2026-12-03"][3:], ["102", "600", "61200", "0.5"])
+
+    def test_stock_without_raw_prices_is_left_to_yahoo(self):
+        got = self.db.last_days(["10010", "10020", "10030"])
+        self.assertEqual(got, {"10010": "2026-12-03"})
+
+    def test_database_is_read_only_and_must_exist(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            self.db.db.execute("DELETE FROM stock_prices")
+        with self.assertRaises(sqlite3.OperationalError):
+            y.PriceDb(self.path.with_name("none.db"))
+        self.assertFalse(self.path.with_name("none.db").exists())
 
 
 class Output(unittest.TestCase):
