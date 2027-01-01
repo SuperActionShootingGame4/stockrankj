@@ -272,6 +272,7 @@ fn run(a: &Args, app: App) -> Result<V> {
             v["sync_ranges"] = json!({
                 "jquants-free": plan_range(today, true),
                 "jquants-light": plan_range(today, false),
+                "db": plan_range(today, false),
             });
             v["sessions"] = json!(app
                 .store

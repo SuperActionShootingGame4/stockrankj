@@ -127,6 +127,8 @@ impl App {
                     self.import_ready(Path::new(&self.settings.import_dir))?;
                 }
                 self.daily_from(None, &opt)
+            } else if source == "db" {
+                self.daily_from(Some(&mut self.price_db()?), &opt)
             } else {
                 self.daily_from(Some(&mut self.api()?), &opt)
             }
@@ -185,7 +187,7 @@ impl App {
             let parts = a.calendar(from, today + Duration::days(30))?;
             let tx = self.write()?;
             self.store
-                .insert_parts(source, "J-Quants API V2", "", now, &parts)?;
+                .insert_parts(source, &a.origin(), "", now, &parts)?;
             tx.commit().map_err(sql)?;
         }
         let cal = self.store.calendar(source)?;
@@ -218,7 +220,7 @@ impl App {
         }
         if let Some(a) = api {
             self.fetch(a, days[0], t, today + Duration::days(30), p)?;
-            if self.settings.financials {
+            if self.settings.financials && source != "db" {
                 for n in 0..7 {
                     p.tick("financials", Some(n), Some(7))?;
                     let d = today - Duration::days(6 - n as i64);

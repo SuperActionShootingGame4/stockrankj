@@ -78,6 +78,7 @@ pub struct SettingsPatch {
     pub mcp: Option<bool>,
     pub source: Option<String>,
     pub import_dir: Option<String>,
+    pub price_db: Option<String>,
     pub minute: Option<u32>,
     pub top: Option<u32>,
     pub budget: Option<u64>,
@@ -231,7 +232,7 @@ impl App {
         macro_rules! set { ($($f:ident),*) => { $(if let Some(v) = p.$f { s.$f = v; })* } }
         set!(
             fee_bp, risk, minimum, min_sigma, max_sigma, ranking, financials, markets, mcp, source,
-            import_dir, minute, top
+            import_dir, price_db, minute, top
         );
         if p.clear_budget {
             s.budget = None;
@@ -244,6 +245,12 @@ impl App {
             return Err(Error::input(
                 "SETTINGS",
                 "取込先は絶対パスで指定してください",
+            ));
+        }
+        if !s.price_db.is_empty() && !Path::new(&s.price_db).is_absolute() {
+            return Err(Error::input(
+                "SETTINGS",
+                "株価DBは絶対パスで指定してください",
             ));
         }
         // データ源の変更時は、公開範囲と利用条件を確認し直してもらう。

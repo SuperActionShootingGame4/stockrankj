@@ -1150,3 +1150,69 @@ fn t03_api_sync_resumes_from_the_failed_day() {
     );
     assert_eq!(code(app.sync("2026-12-01", "2026-12-28")), "RANGE");
 }
+#[test]
+fn price_db_ranks_without_csv_and_stops_when_it_is_behind() {
+    use stockrank_market_data::pricedb::PriceDb;
+    let root = dir("price-db");
+    let clock = Arc::new(TestClock::new("2026-12-11T18:31:00+09:00"));
+    let mut app = open_at(&root, &clock);
+    app.change_settings(patch(json!({"source":"db"}))).unwrap();
+    assert_eq!(code(app.daily(DailyOptions::default())), "PRICE_DB");
+    assert_eq!(
+        code(app.change_settings(patch(json!({"price_db":"a.db"})))),
+        "SETTINGS"
+    );
+    // 祝日は人工データの休日に合わせる。年末年始は休みになるため、日数に余裕を持たせる。
+    let s = Synthetic::new(d(T), 330, 100);
+    let mut holidays: std::collections::BTreeSet<NaiveDate> = [d("2027-01-01")].into();
+    let mut list = BTreeMap::new();
+    let path = root.join("prices.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE stock_prices(ticker TEXT,date TEXT,raw_open REAL,raw_high REAL,raw_low REAL,raw_close REAL,raw_volume INTEGER,split REAL,PRIMARY KEY(ticker,date)); BEGIN").unwrap();
+    for p in &s.parts {
+        for (c, v) in &p.rows {
+            match p.kind {
+                "calendar" if v[0] == "0" => {
+                    holidays.insert(p.day);
+                }
+                "master" => {
+                    list.insert(c.clone(), <[String; 5]>::try_from(v.clone()).unwrap());
+                }
+                "bars" => {
+                    let n: Vec<Option<f64>> = v.iter().map(|x| x.parse().ok()).collect();
+                    let split = 1. / n[6].unwrap();
+                    db.execute(
+                        "INSERT INTO stock_prices VALUES(?,?,?,?,?,?,?,?)",
+                        rusqlite::params![
+                            &c[..4],
+                            p.day.to_string(),
+                            n[0],
+                            n[1],
+                            n[2],
+                            n[3],
+                            n[4].unwrap_or(0.),
+                            split
+                        ],
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+    db.execute_batch("COMMIT").unwrap();
+    let open = || PriceDb::with(&path, list.clone(), holidays.clone()).unwrap();
+    let opt = DailyOptions::default();
+    let v = app.daily_from(Some(&mut open()), &opt).unwrap().0;
+    assert_eq!((&v["status"], &v["day"]), (&json!("ok"), &json!(T)));
+    let v = app.daily_from(Some(&mut open()), &opt).unwrap().0;
+    assert_eq!(v["status"], "unchanged");
+    // 同期はDBの最終日までで終える。
+    let v = app
+        .sync_db(&mut open(), "2026-12-01", "2026-12-20")
+        .unwrap();
+    assert_eq!(v["to"], T);
+    clock.set("2026-12-14T18:31:00+09:00");
+    assert_eq!(code(app.daily_from(Some(&mut open()), &opt)), "NOT_READY");
+    assert!(app.active().unwrap().is_some());
+}

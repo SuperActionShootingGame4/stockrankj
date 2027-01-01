@@ -91,7 +91,7 @@ ApplicationWindow {
         const n = v.done - jobStep.from, sec = (now - jobStep.at) / 1000, left = v.total - v.done
         // 実測できるまでは、1日2回の通信と契約の呼出間隔から見積もる。
         const each = n >= 3 || n > 0 && sec > 5 ? sec / n
-            : v.stage === "fetch" ? ((settings.settings || {}).source === "jquants-free" ? 25 : 2.1) : 0
+            : v.stage === "fetch" ? ({ "jquants-free": 25, "jquants-light": 2.1 }[(settings.settings || {}).source] || 0) : 0
         if (each * left > 5) jobText += "　残り" + span(each * left)
     }
     function refresh() {

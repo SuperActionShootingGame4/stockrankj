@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -7,7 +8,7 @@ ScrollView {
     id: page
     required property var app
     readonly property var s: app.settings.settings || ({})
-    readonly property var sources: ["csv", "jquants-light", "jquants-free"]
+    readonly property var sources: ["csv", "jquants-light", "jquants-free", "db"]
     property var timers: []
     property var preview: null
     property var problems: []
@@ -18,14 +19,16 @@ ScrollView {
     property string filled: ""
     readonly property string chosen: sources[source.currentIndex]
     readonly property bool free: chosen === "jquants-free"
+    readonly property bool api: chosen.startsWith("jquants")
+    readonly property bool db: chosen === "db"
     // 保存値が変わったときだけ入力欄へ反映し、保存前の入力を再読込で消さない。
     function fill() {
         if (s.fee_bp === undefined || filled === JSON.stringify(s)) return
-        const rest = v => JSON.stringify(Object.assign({}, v, { source: "", mcp: false }))
+        const rest = v => JSON.stringify(Object.assign({}, v, { source: "", mcp: false, price_db: "" }))
         const same = filled !== "" && rest(JSON.parse(filled)) === rest(s)
         filled = JSON.stringify(s)
         if (same) { source.currentIndex = sources.indexOf(s.source); return }
-        source.currentIndex = sources.indexOf(s.source); dir.text = s.import_dir; fee.text = s.fee_bp; risk.text = s.risk; still.text = Number((s.min_sigma * 100).toFixed(4))
+        source.currentIndex = sources.indexOf(s.source); dir.text = s.import_dir; dbPath.text = s.price_db || ""; fee.text = s.fee_bp; risk.text = s.risk; still.text = Number((s.min_sigma * 100).toFixed(4))
         minimum.text = s.minimum / 1e8; minute.value = s.minute; top.value = s.top; budget.text = s.budget || ""
         m1.checked = s.markets.indexOf("0111") >= 0; m2.checked = s.markets.indexOf("0112") >= 0; m3.checked = s.markets.indexOf("0113") >= 0
     }
@@ -37,8 +40,9 @@ ScrollView {
         if (r) { sf.text = r[0]; st.text = r[1] }
     }
     function withSource(next) {
-        if (chosen === s.source) { next(); return }
-        app.call(["settings", "--set", JSON.stringify({ source: chosen })], function (ok) { if (ok) next() })
+        const path = dbPath.text.trim()
+        if (chosen === s.source && (!db || path === (s.price_db || ""))) { next(); return }
+        app.call(["settings", "--set", JSON.stringify(db ? { source: chosen, price_db: path } : { source: chosen })], function (ok) { if (ok) next() })
     }
     function register() {
         withSource(() => app.call(["api-key"], function (ok) {
@@ -56,7 +60,7 @@ ScrollView {
         if (!page.app.demo) page.app.call(["timers", "status"], function (ok, v) { if (ok) page.timers = v.timers })
     } }
     function save() {
-        const p = { source: sources[source.currentIndex], import_dir: dir.text, fee_bp: Number(fee.text), risk: Number(risk.text), min_sigma: Number(still.text) / 100, minimum: Number(minimum.text) * 1e8, minute: minute.value, top: top.value,
+        const p = { source: sources[source.currentIndex], import_dir: dir.text, price_db: dbPath.text.trim(), fee_bp: Number(fee.text), risk: Number(risk.text), min_sigma: Number(still.text) / 100, minimum: Number(minimum.text) * 1e8, minute: minute.value, top: top.value,
             markets: [m1, m2, m3].map((m, i) => m.checked ? ["0111", "0112", "0113"][i] : "").filter(v => v) }
         if (budget.text) p.budget = Number(budget.text); else p.clear_budget = true
         const moved = p.minute !== s.minute && timers.some(t => t.state === "稼働中")
@@ -77,23 +81,29 @@ ScrollView {
             enabled: !page.app.demo
             RowLayout {
                 Txt { text: "取得方法" }
-                ComboBox { id: source; Layout.preferredWidth: 300; model: ["ローカルCSV", "J-Quants Light（有料契約が必要）", "J-Quants Free（過去検証だけ）"]; Accessible.name: "取得方法" }
+                ComboBox { id: source; Layout.preferredWidth: 300; model: ["ローカルCSV", "J-Quants Light（有料契約が必要）", "J-Quants Free（過去検証だけ）", "株価DB（SQLite）"]; Accessible.name: "取得方法" }
             }
             Txt { Layout.fillWidth: true; text: "データ源を変えると別のデータセットとして扱い、MCP公開を止めます。利用条件とAIに渡す範囲を確認してから再開してください。" }
             RowLayout {
                 visible: source.currentIndex === 0
                 Txt { text: "自動取込フォルダ" }
                 TextField { id: dir; Layout.fillWidth: true; placeholderText: "READYを置いた組のサブフォルダを含む場所"; Accessible.name: "自動取込フォルダ" }
-                Button { text: "選択"; onClicked: { folder.manual = false; folder.open() } }
+                Button { text: "選択"; onClicked: page.choose(false) }
             }
             Flow {
                 visible: source.currentIndex === 0
                 Layout.fillWidth: true
                 spacing: 8
-                Button { text: "CSVを手動で取り込む"; onClicked: { folder.manual = true; folder.open() } }
+                Button { text: "CSVを手動で取り込む"; onClicked: page.choose(true) }
             }
             RowLayout {
-                visible: source.currentIndex > 0
+                visible: page.db
+                Txt { text: "株価DB" }
+                TextField { id: dbPath; Layout.fillWidth: true; placeholderText: "SQLiteファイルの絶対パス"; Accessible.name: "株価DB" }
+                Button { text: "選択"; onClicked: page.chooseDb() }
+            }
+            RowLayout {
+                visible: page.api
                 Txt { text: "APIキー" }
                 TextField { id: key; Layout.preferredWidth: 320; echoMode: TextInput.Password; placeholderText: page.app.settings.api_key_saved ? "登録済み" : "未登録"; Accessible.name: "APIキー" }
                 Button { text: "登録"; enabled: key.text.length > 0; onClicked: page.register() }
@@ -102,7 +112,7 @@ ScrollView {
                 visible: source.currentIndex > 0
                 TextField { id: sf; Layout.preferredWidth: 140; placeholderText: "開始 YYYY-MM-DD" }
                 TextField { id: st; Layout.preferredWidth: 140; placeholderText: "終了 YYYY-MM-DD" }
-                Button { text: "履歴を同期"; highlighted: true; enabled: !!page.app.settings.api_key_saved && !page.app.jobTag && sf.text.length > 0 && st.text.length > 0; onClicked: page.sync() }
+                Button { text: "履歴を同期"; highlighted: true; enabled: (page.db ? dbPath.text.trim().length > 0 : !!page.app.settings.api_key_saved) && !page.app.jobTag && sf.text.length > 0 && st.text.length > 0; onClicked: page.sync() }
             }
             RowLayout {
                 visible: source.currentIndex > 0 && page.app.jobTag > 0
@@ -111,7 +121,12 @@ ScrollView {
             }
             Txt {
                 Layout.fillWidth: true
-                visible: source.currentIndex > 0
+                visible: page.db
+                text: "調整前の株価（raw_*）と分割比（split）が入った stock_prices 表を読み取ります。DBは変更しません。銘柄一覧はJPX、祝日は内閣府のサイトから取得します。\n下の「設定を保存」を押し、ランキング画面で「今すぐ更新」を押すと、必要な期間を自動で読み込みます。過去検証に長い期間を使うときは「履歴を同期」を押してください。\nDBの更新は、終値が確定した後に行ってください。"
+            }
+            Txt {
+                Layout.fillWidth: true
+                visible: page.api
                 text: "APIキーの登録だけではデータを取得しません。「履歴を同期」を押してください。中止しても、次は残りの日から再開します。"
                     + (page.free ? "\nFreeは1分5回までのため、2年分で数時間かかります。12週間前までのデータなので、買い候補は作れず、「履歴・検証」の「過去検証」だけに使えます。" : "")
             }
@@ -241,13 +256,42 @@ ScrollView {
         }
         Item { height: 12 }
     }
-    FolderDialog {
-        id: folder
-        property bool manual: false
-        onAccepted: {
-            const d = page.app.local(selectedFolder)
-            if (!manual) { dir.text = d; return }
-            page.app.call(["import", "--dir", d, "--preview"], function (ok, v) { if (ok) { page.preview = { dir: d, v: v }; confirm.open() } })
+    // ~/.local は隠しフォルダで選択画面に出ないため、入力済みの場所か ~/.local/share から開く。
+    // Qtの選択画面は2回目以降の currentFolder を無視するため、開くたびに作る。
+    function choose(manual) {
+        const d = dir.text.trim(), at = { manual: manual }
+        if (d.startsWith("/")) at.currentFolder = "file://" + d.split("/").map(encodeURIComponent).join("/")
+        else if (!manual) at.currentFolder = StandardPaths.writableLocation(StandardPaths.GenericDataLocation)
+        const f = picker.createObject(page, at)
+        f.open()
+        return f
+    }
+    function picked(d, manual) {
+        if (!manual) { dir.text = d; return }
+        page.app.call(["import", "--dir", d, "--preview"], function (ok, v) { if (ok) { page.preview = { dir: d, v: v }; confirm.open() } })
+    }
+    function chooseDb() {
+        const d = dbPath.text.trim(), at = {}
+        if (d.startsWith("/")) at.currentFolder = "file://" + d.split("/").slice(0, -1).map(encodeURIComponent).join("/")
+        const f = dbPicker.createObject(page, at)
+        f.open()
+        return f
+    }
+    Component {
+        id: dbPicker
+        FileDialog {
+            title: "株価DB"
+            nameFilters: ["SQLite (*.db *.sqlite *.sqlite3)", "すべてのファイル (*)"]
+            onAccepted: { dbPath.text = page.app.local(selectedFile); destroy() }
+            onRejected: destroy()
+        }
+    }
+    Component {
+        id: picker
+        FolderDialog {
+            required property bool manual
+            onAccepted: { page.picked(page.app.local(selectedFolder), manual); destroy() }
+            onRejected: destroy()
         }
     }
     Dialog {

@@ -98,7 +98,7 @@ impl App {
     pub fn sync_financials(&self, from: &str, to: &str, refresh: bool) -> Result<V> {
         self.live_only()?;
         let source = &self.settings.source;
-        if source == "csv" {
+        if matches!(source.as_str(), "csv" | "db") {
             return Err(Error::input(
                 "SOURCE",
                 "財務情報の取得にはJ-Quantsを選択してください",

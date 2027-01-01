@@ -96,6 +96,7 @@ impl App {
         cfg.financials = opt.financials.unwrap_or(cfg.financials);
         // 画面と外部連携の設定は計画に含めない。
         cfg.import_dir.clear();
+        cfg.price_db.clear();
         cfg.mcp = false;
         cfg.budget = None;
         cfg.validate()?;

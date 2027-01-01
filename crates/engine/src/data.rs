@@ -4,7 +4,9 @@ use rusqlite::params;
 use serde_json::{json, Value as V};
 use std::path::{Path, PathBuf};
 use stockrank_domain::{time::precise, Calendar, Context, Error, Progress, Result, Settings};
-use stockrank_market_data::{input::read_dir, jquants::JQuants, DayPart, Market, MarketDataSource};
+use stockrank_market_data::{
+    input::read_dir, jquants::JQuants, pricedb::PriceDb, DayPart, Market, MarketDataSource,
+};
 use stockrank_store::{sql, Part, Parts};
 
 pub struct Loaded {
@@ -163,15 +165,28 @@ impl App {
     pub fn api(&self) -> Result<JQuants> {
         JQuants::new(self.api_key()?, self.settings.source == "jquants-free")
     }
+    pub fn price_db(&self) -> Result<PriceDb> {
+        if self.settings.price_db.is_empty() {
+            return Err(Error::input(
+                "PRICE_DB",
+                "「設定」で株価DBのパスを指定してください",
+            ));
+        }
+        PriceDb::open(Path::new(&self.settings.price_db))
+    }
     pub fn sync(&self, from: &str, to: &str) -> Result<V> {
         self.live_only()?;
+        if self.settings.source == "db" {
+            let mut db = self.price_db()?;
+            return self.sync_db(&mut db, from, to);
+        }
         let free = match self.settings.source.as_str() {
             "jquants-free" => true,
             "jquants-light" => false,
             _ => {
                 return Err(Error::input(
                     "SOURCE",
-                    "データ源をJ-Quantsに設定してください",
+                    "データ源をJ-Quantsか株価DBに設定してください",
                 ))
             }
         };
@@ -188,6 +203,23 @@ impl App {
         let n = self.fetch(&mut api, from, to, to, self.progress.as_ref())?;
         Ok(json!({"from": from, "to": to, "fetched_days": n}))
     }
+    /// 終わりは株価DBの最終日までに切り詰める。
+    pub(crate) fn sync_db(&self, db: &mut PriceDb, from: &str, to: &str) -> Result<V> {
+        let (from, to): (NaiveDate, NaiveDate) =
+            (from.parse().or_input("日付")?, to.parse().or_input("日付")?);
+        let to = to.min(db.last());
+        if from > to {
+            return Err(Error::input(
+                "RANGE",
+                format!(
+                    "開始は終了より前にしてください（株価DBは{}まで）",
+                    db.last()
+                ),
+            ));
+        }
+        let n = self.fetch(db, from, to, to, self.progress.as_ref())?;
+        Ok(json!({"from": from, "to": to, "fetched_days": n}))
+    }
     /// 不足日を古い順に取得し、直近5営業日は再照合する。1日ごとに確定するので途中から再開できる。
     pub fn fetch(
         &self,
@@ -199,10 +231,11 @@ impl App {
     ) -> Result<usize> {
         self.check_space()?;
         let source = &self.settings.source;
+        let origin = api.origin();
         let save = |parts: &[DayPart]| -> Result<()> {
             let tx = self.write()?;
             self.store
-                .insert_parts(source, "J-Quants API V2", "", self.now(), parts)?;
+                .insert_parts(source, &origin, "", self.now(), parts)?;
             tx.commit().map_err(sql)
         };
         p.tick("calendar", None, None)?;

@@ -25,9 +25,12 @@ pub struct Settings {
     pub min_sigma: f64,
     pub markets: Vec<String>,
     pub mcp: bool,
-    /// csv、jquants-light、jquants-free
+    /// csv、jquants-light、jquants-free、db
     pub source: String,
     pub import_dir: String,
+    /// 株価DB（SQLite）の絶対パス。未設定なら保存せず、以前の版と同じ内容にする。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub price_db: String,
     /// 定時実行の分（18時台）
     pub minute: u32,
     pub top: u32,
@@ -47,6 +50,7 @@ impl Default for Settings {
             mcp: false,
             source: "csv".into(),
             import_dir: String::new(),
+            price_db: String::new(),
             minute: 30,
             top: 10,
             budget: None,
@@ -93,9 +97,9 @@ impl Settings {
         }
         if !matches!(
             self.source.as_str(),
-            "csv" | "jquants-light" | "jquants-free"
+            "csv" | "jquants-light" | "jquants-free" | "db"
         ) {
-            return bad("データ源はcsv・jquants-light・jquants-freeのいずれかです");
+            return bad("データ源はcsv・jquants-light・jquants-free・dbのいずれかです");
         }
         if self.minute > 59 {
             return bad("定時実行は18時00分〜18時59分です");
